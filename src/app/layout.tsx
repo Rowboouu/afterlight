@@ -1,0 +1,28 @@
+import type { Metadata } from "next"
+import Link from "next/link"
+import { cookies } from "next/headers"
+import { Navigation } from "@/components/navigation"
+import "./globals.css"
+
+export const metadata: Metadata = {
+  title: { default: "Afterlight — Anime for the evening", template: "%s · Afterlight" },
+  description: "Discover anime and watch your own collection in a private, local library.",
+  icons: { icon: { url: "/afterlight.png", type: "image/png" } },
+}
+
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  const theme = (await cookies()).get("theme")?.value
+  return (
+    <html lang="en" data-theme={theme === "light" || theme === "system" ? theme : "dark"}>
+      <body>
+        <Navigation />
+        {children}
+        <footer className="site-footer">
+          <Link className="brand" href="/">Afterlight</Link>
+          <div><Link href="/anime/-1">Open film</Link><Link href="/settings">Media settings</Link></div>
+          <span>Catalog by AniList and Jikan</span>
+        </footer>
+      </body>
+    </html>
+  )
+}

@@ -1,0 +1,441 @@
+import assert from "node:assert/strict"
+import { spawn, spawnSync } from "node:child_process"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import net from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { once } from "node:events"
+import { DatabaseSync } from "node:sqlite"
+import { setTimeout as delay } from "node:timers/promises"
+import { after, before, test } from "node:test"
+
+let app
+let base
+let scratch
+let upstreamLog
+let fixture
+let testEnv
+let output = ""
+
+async function portForTest() {
+  const socket = net.createServer()
+  socket.listen(0, "127.0.0.1")
+  await once(socket, "listening")
+  const { port } = socket.address()
+  await new Promise(resolve => socket.close(resolve))
+  return port
+}
+
+before(async () => {
+  scratch = await mkdtemp(join(tmpdir(), "afterlight-test-"))
+  upstreamLog = join(scratch, "upstream.log")
+  await writeFile(upstreamLog, "", "utf8")
+  const env = { ...process.env, ANIME_DB_PATH: join(scratch, "test.sqlite"), AFTERLIGHT_TEST_UPSTREAM_LOG: upstreamLog, NEXT_TELEMETRY_DISABLED: "1" }
+  testEnv = env
+  const init = spawnSync(process.execPath, ["scripts/db-init.mjs"], { env, encoding: "utf8" })
+  assert.equal(init.status, 0, init.stderr)
+  const port = await portForTest()
+  base = `http://127.0.0.1:${port}`
+  fixture = join(scratch, "upstream-fixtures.mjs")
+  await writeFile(fixture, `
+import { appendFileSync } from "node:fs"
+const originalFetch = globalThis.fetch
+const series = (malId, streamId) => ({ data: { anime: { mal_id: malId }, episodes: [
+  { number: 1, embed_url: { sub: "https://megaplay.buzz/stream/s-2/" + streamId + "/sub", dub: "https://megaplay.buzz/stream/s-2/" + streamId + "/dub" } },
+  { number: 1, embed_url: { sub: "https://megaplay.buzz/stream/s-2/" + streamId + "/sub" } },
+] } })
+globalThis.fetch = async (input, init) => {
+  const url = String(input)
+  if (url === "https://anikototvapi.vercel.app/api/top-ten") {
+    appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "top-ten\\n")
+    const entry = (slug, rank, name) => ({ slug, rank, name, poster: "https://images.example/" + slug + ".jpg", sub: 12, dub: 8, type: "TV" })
+    return Response.json({ success: true, results: {
+      today: [entry("cowboy-bebop", 1, "Cowboy Bebop"), entry("outside-catalog", 2, "Outside Catalog")],
+      week: [entry("cowboy-bebop", 1, "Cowboy Bebop")],
+      month: [entry("cowboy-bebop", 1, "Cowboy Bebop")],
+    } })
+  }
+  if (url.startsWith("https://anikotoapi.site/recent-anime?")) {
+    const page = Number(new URL(url).searchParams.get("page"))
+    appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "summary:" + page + "\\n")
+    const data = page === 1 ? [
+      { id: 1000, mal_id: "1", is_sub: 1, is_dub: process.env.AFTERLIGHT_TEST_CHANGED_SUMMARY === "1" ? 3 : 0 },
+      { id: 1001, mal_id: 2, is_sub: 0, is_dub: 0 },
+      ...Array.from({ length: 98 }, (_, i) => ({ id: 1002 + i, mal_id: null, is_sub: 0 })),
+    ] : [{ id: 1100, mal_id: 91000, is_sub: 7, is_dub: null }]
+    return Response.json({ ok: true, pagination: { page, per_page: 100, total: 101, total_pages: 2 },
+      data: page === 2 && process.env.AFTERLIGHT_TEST_BAD_SUMMARY === "1" ? [] : data })
+  }
+  if (url === "https://graphql.anilist.co") {
+    const body = JSON.parse(init.body)
+    const media = { id: 1, idMal: 1, title: { english: "Cowboy Bebop", romaji: "Cowboy Bebop", native: "カウボーイビバップ" },
+      coverImage: {}, genres: ["Action", "Sci-Fi"], episodes: 26, seasonYear: 1998, format: "TV", status: "FINISHED",
+      startDate: { year: 1998 }, studios: { nodes: [] }, characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] } }
+    if (body.query.includes("Page(page:$page")) return Response.json({ data: { Page: { media: [media], pageInfo: { hasNextPage: false } } } })
+    if (body.query.includes("trending: Page")) {
+      return Response.json({ data: { trending: { media: [media] }, popular: { media: [] }, airing: { media: [] }, upcoming: { media: [] }, top: { media: [] } } })
+    }
+    return Response.json({ data: { Media: media } })
+  }
+  if (url.startsWith("https://anikototvapi.vercel.app/api/search?keyword=")) {
+    appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "search\\n")
+    return Response.json({ results: { data: [
+      { animeId: "1570", title: "Cowboy Bebop", japaneseTitle: "カウボーイビバップ" },
+      { animeId: "1571", title: "Cowboy Bebop", japaneseTitle: "カウボーイビバップ" },
+    ] } })
+  }
+  if (url === "https://anikotoapi.site/series/1570") {
+    appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "wrong-series\\n")
+    return Response.json(series(2, 111))
+  }
+  if (url === "https://anikotoapi.site/series/1571") {
+    appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "series\\n")
+    return Response.json(series(1, 222))
+  }
+  return originalFetch(input, init)
+}
+`, "utf8")
+  const seeded = syncAnikoto()
+  assert.equal(seeded.status, 0, seeded.stderr)
+  assert.equal(await readFile(upstreamLog, "utf8"), "summary:1\nsummary:2\n")
+  app = spawn(process.execPath, ["--import", pathToFileURL(fixture).href, "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], { env })
+  app.stdout.on("data", data => { output += data })
+  app.stderr.on("data", data => { output += data })
+  for (let attempt = 0; attempt < 80 && app.exitCode === null; attempt++) {
+    try {
+      if ((await fetch(base + "/api/store/settings")).ok) return
+    } catch {
+      // The listener may still be starting.
+    }
+    await delay(125)
+  }
+  assert.fail(`Production server did not start. Run pnpm run build first.\n${output}`)
+})
+
+after(async () => {
+  if (app && app.exitCode === null && app.signalCode === null) {
+    const stopped = once(app, "exit")
+    app.kill()
+    await stopped
+  }
+  if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 3 })
+})
+
+function req(path, options) {
+  return fetch(base + path, options)
+}
+
+function syncAnikoto(extraEnv = {}, args = []) {
+  return spawnSync(process.execPath, ["--import", pathToFileURL(fixture).href, "scripts/sync-anikoto.mjs", ...args], {
+    env: { ...testEnv, ...extraEnv }, encoding: "utf8",
+  })
+}
+
+function mutate(path, method, payload, origin = base) {
+  return req(`/api/store/${path}`, {
+    method,
+    headers: { Origin: origin, "Content-Type": "application/json" },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  })
+}
+
+test("open film is discoverable and resolves its licensed source", async () => {
+  const detail = await req("/api/catalog/-1")
+  assert.equal(detail.status, 200)
+  assert.equal((await detail.json()).title, "Big Buck Bunny")
+  assert.equal((await req("/anime/-1")).status, 200)
+  assert.equal((await req("/watch/-1/1")).status, 200)
+  const episodes = await req("/api/store/episodes?animeId=-1")
+  assert.deepEqual((await episodes.json()).episodes, [1])
+  const sources = await req("/api/store/sources?animeId=-1&episode=1")
+  assert.ok((await sources.json()).sources.some(source => source.type === "mp4" && source.url.startsWith("https://")))
+  const invalid = await req("/api/catalog/search?page=-1")
+  assert.equal(invalid.status, 400)
+})
+
+test("Wikimedia Commons anime resolve public-domain Japanese films", async () => {
+  for (const [id, title] of [[-2, "Namakura Gatana"], [-3, "Tarō's Train"]]) {
+    const detail = await req(`/api/catalog/${id}`)
+    assert.equal(detail.status, 200)
+    assert.equal((await detail.json()).title, title)
+    const episodes = await req(`/api/store/episodes?animeId=${id}`)
+    assert.deepEqual((await episodes.json()).episodes, [1])
+    const response = await req(`/api/store/sources?animeId=${id}&episode=1`)
+    const data = await response.json()
+    assert.ok(data.sources.some(source => source.provider === "commons"
+      && source.type === "webm"
+      && source.url.startsWith("https://upload.wikimedia.org/")))
+  }
+})
+
+test("provider registry includes five providers and episode sources are capped at five", async () => {
+  const providers = await (await req("/api/store/providers")).json()
+  assert.deepEqual(providers.providers.map(provider => provider.id).sort(), ["commons", "local", "official", "open", "remote"])
+
+  const animeId = 987654321
+  const added = []
+  for (let index = 0; index < 6; index++) {
+    const source = {
+      animeId,
+      episode: 1,
+      label: `Limit test ${index}`,
+      type: "mp4",
+      url: `https://media.example/limit-test-${index}.mp4`,
+    }
+    const response = await mutate("providers", "PUT", source)
+    assert.ok(response.ok, await response.clone().text())
+    added.push(source.url)
+  }
+  try {
+    const response = await req(`/api/store/sources?animeId=${animeId}&episode=1`)
+    const data = await response.json()
+    assert.equal(data.sources.length, 5)
+  } finally {
+    for (const url of added) {
+      const configured = await (await req("/api/store/providers")).json()
+      const item = configured.sources.find(source => source.url === url)
+      if (item) await mutate(`providers?id=${encodeURIComponent(item.id)}`, "DELETE")
+    }
+  }
+})
+
+test("official episode sources include the licensed YouTube episode", async () => {
+  const episodes = await req("/api/store/episodes?animeId=1604")
+  assert.ok((await episodes.json()).episodes.includes(1))
+  const response = await req("/api/store/sources?animeId=1604&episode=1")
+  const data = await response.json()
+  assert.ok(data.sources.some(source => source.type === "youtube"
+    && source.provider === "official"
+    && source.url === "https://www.youtube.com/watch?v=3wZaEo85M_g"
+    && source.label === "Muse Philippines"))
+})
+
+test("Overgeared keeps Crunchyroll first and can expose Anikoto episodes on both catalog IDs", async () => {
+  for (const id of [212888, 1_000_064_340]) {
+    const episodes = await req(`/api/store/episodes?animeId=${id}`)
+    assert.ok((await episodes.json()).episodes.includes(1))
+    const response = await req(`/api/store/sources?animeId=${id}&episode=1`)
+    const { sources } = await response.json()
+    const official = sources.find(source => source.provider === "official")
+    assert.equal(official?.label, "Crunchyroll")
+    assert.equal(official?.type, "youtube")
+    assert.equal(official?.url, "https://www.youtube.com/watch?v=5LM0iTQrnP4")
+  }
+})
+
+test("automatic Anikoto lookup uses title search then confirms exact MAL ID before returning embeds", async () => {
+  const arbitrary = await req("/api/store/episodes?animeId=987654320")
+  assert.equal(arbitrary.status, 200)
+  assert.deepEqual((await arbitrary.json()).episodes, [])
+
+  const searchResponse = await req("/api/catalog/search?q=Cowboy%20Bebop")
+  assert.equal(searchResponse.status, 200)
+  const result = (await searchResponse.json()).items.find(item => item.malId === 1)
+  assert.ok(result)
+  const detailResponse = await req(`/api/catalog/${result.id}`)
+  assert.equal(detailResponse.status, 200)
+  const detail = await detailResponse.json()
+  assert.equal(detail.malId, 1)
+  assert.equal(detail.episodes, 26)
+  const summary = await req("/api/availability?ids=1:1")
+  assert.deepEqual(await summary.json(), { counts: { 1: { sub: 1, dub: 0 } } })
+
+  const page = await req(`/anime/${detail.id}`)
+  assert.equal(page.status, 200)
+  assert.ok((await page.text()).includes(`href="/watch/${detail.id}/1"`))
+  const episodesResponse = await req(`/api/store/episodes?animeId=${detail.id}`)
+  assert.equal(episodesResponse.status, 200)
+  assert.deepEqual((await episodesResponse.json()).episodes, [1])
+  const sourcesResponse = await req(`/api/store/sources?animeId=${detail.id}&episode=1`)
+  assert.equal(sourcesResponse.status, 200)
+  const { sources } = await sourcesResponse.json()
+  assert.deepEqual(sources.filter(source => source.provider === "remote").map(source => source.url), [
+    "https://megaplay.buzz/stream/s-2/222/sub",
+    "https://megaplay.buzz/stream/s-2/222/dub",
+  ])
+  const checked = await req("/api/availability?ids=1,1000000001:1")
+  assert.deepEqual(await checked.json(), { counts: { 1: { sub: 1, dub: 1 }, 1000000001: { sub: 1, dub: 1 } } })
+})
+
+test("concurrent Home reads share one ranking request without fetching episode lists or the summary feed", async () => {
+  const before = await readFile(upstreamLog, "utf8")
+  const [home, parallel] = await Promise.all([req("/"), req("/")])
+  assert.equal(home.status, 200)
+  assert.equal(parallel.status, 200)
+  const [html, otherHtml] = await Promise.all([home.text(), parallel.text()])
+  assert.match(html, /lucide-captions/)
+  assert.match(html, /lucide-mic/)
+  assert.match(html, /26 expected/)
+  assert.match(html, /Top Anime/)
+  assert.match(otherHtml, /Top Anime/)
+  assert.match(html, />Day</)
+  assert.match(html, />Week</)
+  assert.match(html, />Month</)
+  const panel = html.match(/<aside aria-labelledby="top-anime-title"[^>]*>[\s\S]*?<\/aside>/)?.[0] ?? ""
+  assert.ok(panel.includes('href="/anime/1"') && panel.includes('Cowboy Bebop'))
+  assert.match(panel, /aria-label="Subbed episodes: 1, dubbed episodes: 1/)
+  assert.match(panel, /href="\/discover\?q=Outside(?:%20|\+)Catalog"/)
+  assert.doesNotMatch(html, /Official full episodes|Japanese animation from the Commons|Continue watching|#official-episodes/)
+  assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
+  const cached = await req("/")
+  assert.equal(cached.status, 200)
+  assert.match(await cached.text(), /Top Anime/)
+  assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
+})
+
+test("Home availability reads the SQLite snapshot without reaching Anikoto", async () => {
+  const before = await readFile(upstreamLog, "utf8")
+  const [first, second] = await Promise.all([
+    req("/api/availability?ids=1:1,2:2,987:987,91000:91000,-1"),
+    req("/api/availability?ids=1:1,2:2,987:987"),
+  ])
+  assert.equal(first.status, 200)
+  assert.equal(second.status, 200)
+  const counts = { 1: { sub: 1, dub: 1 }, 2: { sub: 0, dub: 0 }, 987: { sub: null, dub: null } }
+  assert.deepEqual(await first.json(), { counts: { ...counts, 91000: { sub: 7, dub: null }, "-1": { sub: null, dub: null } } })
+  assert.deepEqual(await second.json(), { counts })
+  assert.equal(await readFile(upstreamLog, "utf8"), before)
+  assert.equal((await req("/api/availability?ids=1,2,3,4,5,6,7")).status, 400)
+
+  const db = new DatabaseSync(join(scratch, "test.sqlite"))
+  try {
+    const episodes = [
+      { number: 1, sub: "https://megaplay.buzz/stream/s-2/222/sub", dub: "https://megaplay.buzz/stream/s-2/222/dub" },
+      { number: 2, sub: "https://megaplay.buzz/stream/s-2/333/sub" },
+    ]
+    db.prepare("INSERT INTO anikoto_cache VALUES (?, ?, ?, ?, ?, ?)").run(4, 4, "4444", JSON.stringify(episodes), Date.now(), Date.now())
+    const saved = await req("/api/availability?ids=4:4")
+    assert.deepEqual(await saved.json(), { counts: { 4: { sub: 2, dub: 1 } } })
+    assert.equal(await readFile(upstreamLog, "utf8"), before)
+  } finally {
+    db.close()
+  }
+})
+
+test("daily sync preserves checked counts and the last complete snapshot", async () => {
+  const db = new DatabaseSync(join(scratch, "test.sqlite"))
+  try {
+    const syncTime = db.prepare("SELECT summary_synced_at AS time FROM anikoto_availability_state WHERE id = 1")
+    const firstTime = syncTime.get().time
+    const before = await readFile(upstreamLog, "utf8")
+    const skipped = syncAnikoto()
+    assert.equal(skipped.status, 0, skipped.stderr)
+    assert.equal(await readFile(upstreamLog, "utf8"), before)
+
+    const incomplete = syncAnikoto({ AFTERLIGHT_TEST_CHANGED_SUMMARY: "1", AFTERLIGHT_TEST_BAD_SUMMARY: "1" }, ["--force"])
+    assert.equal(incomplete.status, 1)
+    assert.match(incomplete.stderr, /incomplete or invalid pagination/)
+    assert.equal(syncTime.get().time, firstTime)
+
+    const changed = syncAnikoto({ AFTERLIGHT_TEST_CHANGED_SUMMARY: "1" }, ["--force"])
+    assert.equal(changed.status, 0, changed.stderr)
+    assert.ok(syncTime.get().time > firstTime)
+    const summary = db.prepare("SELECT dub_count AS dub, changed_at AS changed FROM anikoto_summary_snapshot WHERE mal_id = ?")
+    assert.equal(summary.get(1).dub, 3)
+    assert.equal(summary.get(2).changed, firstTime)
+    assert.deepEqual(await (await req("/api/availability?ids=1:1")).json(), { counts: { 1: { sub: 1, dub: 1 } } })
+
+    const beforeDetail = await readFile(upstreamLog, "utf8")
+    const page = await req("/anime/1")
+    assert.ok((await page.text()).includes('href="/watch/1/1"'))
+    assert.equal(await readFile(upstreamLog, "utf8"), beforeDetail + "series\n")
+  } finally {
+    db.close()
+  }
+})
+
+test("watch bundle returns the episode list and resolves only the selected episode", async () => {
+  const selected = await req("/api/store/watch?animeId=1&episode=1")
+  assert.equal(selected.status, 200)
+  const watch = await selected.json()
+  assert.deepEqual(watch.episodes, [1])
+  assert.equal(watch.sources.length, 2)
+  assert.ok(watch.sources.every(source => source.url.includes("/222/")))
+  assert.equal(watch.progress, null)
+  assert.equal(typeof watch.settings.autoNext, "boolean")
+  const missing = await req("/api/store/watch?animeId=1&episode=2")
+  assert.deepEqual((await missing.json()).sources, [])
+})
+
+test("episode details refresh a stale SQLite match directly by saved series ID", async () => {
+  const db = new DatabaseSync(join(scratch, "test.sqlite"))
+  try {
+    const staleTime = Date.now() - 6 * 60_000
+    const episodes = [{ number: 2, sub: "https://megaplay.buzz/stream/s-2/333/sub" }]
+    db.prepare("INSERT INTO anikoto_cache VALUES (?, ?, ?, ?, ?, ?)").run(5, 1, "1571", JSON.stringify(episodes), staleTime, staleTime)
+    const before = await readFile(upstreamLog, "utf8")
+    const response = await req("/api/store/episodes?animeId=5")
+    assert.deepEqual((await response.json()).episodes, [2])
+    const read = db.prepare("SELECT checked_at FROM anikoto_cache WHERE anime_id = 5")
+    for (let attempt = 0; attempt < 25 && read.get().checked_at === staleTime; attempt++) await delay(40)
+    assert.ok(read.get().checked_at > staleTime)
+    assert.equal(await readFile(upstreamLog, "utf8"), before + "series\n")
+    const refreshed = await req("/api/store/episodes?animeId=5")
+    assert.deepEqual((await refreshed.json()).episodes, [1])
+  } finally {
+    db.close()
+  }
+})
+
+test("same-origin library writes, progress, and selective history removal", async () => {
+  const anime = await (await req("/api/catalog/-1")).json()
+  assert.equal((await mutate("library", "PUT", { anime, status: "watching" }, "https://unrelated.example")).status, 403)
+  assert.equal((await mutate("library", "PUT", { anime, status: "watching", favorite: true })).status, 200)
+  assert.equal((await mutate("progress", "PUT", { anime, episode: 1, position: 83, duration: 596 })).status, 200)
+  const saved = await (await req("/api/store/library")).json()
+  assert.equal(saved.entries[0].status, "watching")
+  assert.equal(saved.entries[0].favorite, true)
+  assert.equal(saved.history[0].position, 83)
+  assert.equal((await mutate("history?animeId=-1&episode=1", "DELETE")).status, 200)
+  assert.equal((await (await req("/api/store/library")).json()).history.length, 0)
+})
+
+test("local index exposes byte ranges through opaque media IDs", async () => {
+  const media = join(scratch, "media")
+  await mkdir(media)
+  await writeFile(join(media, "Big Buck Bunny E02.mp4"), "0123456789")
+  await writeFile(join(media, "skip.txt"), "not a video")
+  const index = await mutate("index", "POST", { directory: media, animeId: 1 })
+  assert.equal(index.status, 200, await index.clone().text())
+  assert.equal((await index.json()).matched, 1)
+  const data = await (await req("/api/store/sources?animeId=1&episode=2")).json()
+  const source = data.sources.find(source => source.provider === "local")
+  assert.match(source?.url, /^\/api\/media\/[a-f0-9]{64}$/)
+  const range = await req(source.url, { headers: { Range: "bytes=2-5" } })
+  assert.equal(range.status, 206)
+  assert.equal(range.headers.get("content-range"), "bytes 2-5/10")
+  assert.equal(await range.text(), "2345")
+  assert.equal((await req(source.url, { headers: { Range: "bytes=100-" } })).status, 416)
+  assert.equal((await req("/api/media/not-an-index-id")).status, 404)
+  await rm(join(media, "Big Buck Bunny E02.mp4"))
+  assert.equal((await req(source.url)).status, 404)
+})
+
+test("authorized source settings validate and round-trip", async () => {
+  const source = { animeId: -1, episode: 1, label: "Alternate", type: "hls", url: "https://media.example/episode.m3u8" }
+  const blocked = await mutate("providers", "PUT", { ...source, url: "http://127.0.0.1/video.m3u8" })
+  assert.equal(blocked.status, 400)
+  const added = await mutate("providers", "PUT", source)
+  assert.ok(added.ok, await added.clone().text())
+  const providers = await (await req("/api/store/providers")).json()
+  const item = providers.sources.find(entry => entry.url === source.url)
+  assert.ok(item?.id)
+  assert.ok((await mutate("providers", "PUT", { ...item, label: "Updated" })).ok)
+  const updated = await (await req("/api/store/providers")).json()
+  assert.equal(updated.sources.find(entry => entry.id === item.id)?.label, "Updated")
+  assert.equal((await mutate(`providers?id=${encodeURIComponent(item.id)}`, "DELETE")).status, 200)
+})
+
+test("authorized YouTube sources require YouTube and retain a canonical watch URL", async () => {
+  const source = { animeId: 1604, episode: 1, label: "Muse Philippines", type: "youtube", url: "https://youtu.be/3wZaEo85M_g" }
+  const rejected = await mutate("providers", "PUT", { ...source, url: "https://video.example/watch?v=3wZaEo85M_g" })
+  assert.equal(rejected.status, 400)
+  const added = await mutate("providers", "PUT", source)
+  assert.ok(added.ok, await added.clone().text())
+  const providers = await (await req("/api/store/providers")).json()
+  const item = providers.sources.find(entry => entry.label === source.label && entry.animeId === source.animeId)
+  assert.equal(item?.type, "youtube")
+  assert.equal(item?.url, "https://www.youtube.com/watch?v=3wZaEo85M_g")
+  assert.equal((await mutate(`providers?id=${encodeURIComponent(item.id)}`, "DELETE")).status, 200)
+})

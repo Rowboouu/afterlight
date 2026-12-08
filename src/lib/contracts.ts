@@ -1,0 +1,95 @@
+export interface Item {
+  id: number
+  malId?: number
+  title: string
+  english?: string
+  native?: string
+  romaji?: string
+  cover?: string
+  banner?: string
+  description?: string
+  genres: string[]
+  score?: number
+  episodes?: number
+  year?: number
+  season?: string
+  format?: string
+  status?: string
+  startDate?: string
+  studios?: string[]
+}
+
+export interface AnimeDetail extends Item {
+  characters: { id: number; name: string; image?: string; role?: string }[]
+  related: Item[]
+  recommendations: Item[]
+}
+
+export interface EpisodeAudioCounts {
+  sub: number | null
+  dub: number | null
+}
+
+export type RankingPeriod = "today" | "week" | "month"
+
+export interface AnikotoRankEntry {
+  slug: string
+  rank: number
+  title: string
+  poster?: string
+  format?: string
+  counts: EpisodeAudioCounts
+}
+
+export type AnikotoRankings = Record<RankingPeriod, AnikotoRankEntry[]>
+export interface TopAnimeEntry extends AnikotoRankEntry {
+  href: string
+  expected?: number
+}
+export type TopAnimeRankings = Record<RankingPeriod, TopAnimeEntry[]>
+
+export interface SearchFilters {
+  q?: string
+  genre?: string
+  year?: number
+  season?: string
+  format?: string
+  status?: string
+  sort?: "popularity" | "rating" | "release"
+  page?: number
+}
+
+export type LibraryStatus = "watching" | "completed" | "planned" | "on-hold" | "dropped"
+export interface LibraryEntry { anime: Item; status?: LibraryStatus; favorite: boolean; updatedAt: number }
+export interface Progress { anime: Item; episode: number; position: number; duration: number; updatedAt: number }
+export interface Settings {
+  quality: string
+  speed: number
+  subtitle: string
+  autoplay: boolean
+  autoNext: boolean
+  provider: string
+  directory: string
+  theme: "dark" | "light" | "system"
+  autoSkip: boolean
+}
+
+export interface SubtitleTrack { label: string; language: string; url: string; type?: "vtt" | "srt" | "ass" }
+export interface Segment { start: number; end: number }
+export interface Source {
+  id: string
+  provider: string
+  label: string
+  type: "hls" | "mp4" | "webm" | "youtube" | "embed"
+  url: string
+  quality?: string
+  audio?: string
+  subtitles?: SubtitleTrack[]
+  intro?: Segment
+  outro?: Segment
+}
+export interface ConfiguredSource extends Omit<Source, "id" | "provider"> {
+  id?: string
+  animeId: number
+  episode: number
+}

@@ -1,0 +1,103 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import type { ConfiguredSource, Settings, Source } from '@/lib/contracts';
+import './settings.css';
+
+type ProviderInfo = { id: string; label: string; healthy: boolean };
+type ProviderData = { providers: ProviderInfo[]; sources: ConfiguredSource[] };
+type SettingsKey = keyof Settings;
+const defaults: Settings = { quality: 'auto', speed: 1, subtitle: 'off', autoplay: false, autoNext: true, provider: '', directory: '', theme: 'dark', autoSkip: false };
+const freshSource = (): ConfiguredSource => ({ animeId: 1, episode: 1, label: '', type: 'hls', url: '', quality: 'Auto' });
+
+export default function SettingsPanel() {
+  const [prefs, setPrefs] = useState<Settings>(defaults);
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
+  const [sources, setSources] = useState<ConfiguredSource[]>([]);
+  const [source, setSource] = useState<ConfiguredSource>(freshSource());
+  const [editingId, setEditingId] = useState<string | undefined>();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [unmatched, setUnmatched] = useState<string[]>([]);
+  const [indexResult, setIndexResult] = useState('');
+  const [indexAnime, setIndexAnime] = useState('');
+
+  const load = async () => {
+    const [settingsResponse, providerResponse] = await Promise.all([fetch('/api/store/settings'), fetch('/api/store/providers')]);
+    if (settingsResponse.ok) setPrefs({ ...defaults, ...await settingsResponse.json() });
+    if (providerResponse.ok) {
+      const data = await providerResponse.json() as ProviderData;
+      setProviders(data.providers ?? []); setSources(data.sources ?? []);
+    }
+  };
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void load().catch(() => setNotice('Could not load saved settings.')); }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const update = <K extends SettingsKey>(key: K, value: Settings[K]) => setPrefs((previous) => ({ ...previous, [key]: value }));
+  const saveSettings = async () => {
+    setBusy(true); setNotice('Saving preferences…');
+    try {
+      const response = await fetch('/api/store/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(prefs) });
+      if (!response.ok) throw new Error();
+      document.documentElement.dataset.theme = prefs.theme;
+      document.cookie = `theme=${encodeURIComponent(prefs.theme)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+      setNotice('Preferences saved.');
+    } catch { setNotice('Could not save preferences. Check the local app and try again.'); }
+    finally { setBusy(false); }
+  };
+  const persistSource = async (event: React.FormEvent) => {
+    event.preventDefault(); setBusy(true); setNotice('Saving source…');
+    try {
+      const response = await fetch('/api/store/providers', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...source, ...(editingId ? { id: editingId } : {}) }) });
+      if (!response.ok) throw new Error();
+      setSource(freshSource()); setEditingId(undefined); await load(); setNotice('Source saved.');
+    } catch { setNotice('Source could not be saved. Check the URL and try again.'); }
+    finally { setBusy(false); }
+  };
+  const deleteSource = async (id?: string) => {
+    if (!id) return;
+    setBusy(true);
+    try { const response = await fetch(`/api/store/providers?id=${encodeURIComponent(id)}`, { method: 'DELETE' }); if (!response.ok) throw new Error(); await load(); setNotice('Source removed.'); }
+    catch { setNotice('Could not remove this source.'); }
+    finally { setBusy(false); }
+  };
+  const clearHistory = async () => {
+    setBusy(true);
+    try { const response = await fetch('/api/store/history', { method: 'DELETE' }); if (!response.ok) throw new Error(); setNotice('Watch history cleared.'); }
+    catch { setNotice('Could not clear watch history.'); }
+    finally { setBusy(false); }
+  };
+  const indexMedia = async (event: React.FormEvent) => {
+    event.preventDefault(); setBusy(true); setIndexResult('Scanning local folder…'); setUnmatched([]);
+    try {
+      const response = await fetch('/api/store/index', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory: prefs.directory, ...(indexAnime ? { animeId: Number(indexAnime) } : {}) }) });
+      const data = await response.json(); if (!response.ok) throw new Error(data.error || 'Folder scan failed.');
+      setIndexResult(`${data.files} video files scanned · ${data.matched} matched to your library`); setUnmatched(data.unmatched ?? []);
+    } catch (error) { setIndexResult(error instanceof Error ? error.message : 'Folder scan failed.'); }
+    finally { setBusy(false); }
+  };
+  const setSegment = (kind: 'intro' | 'outro', edge: 'start' | 'end', value: string) => setSource((old) => ({ ...old, [kind]: { start: 0, end: 0, ...old[kind], [edge]: Number(value) || 0 } }));
+
+  return <main className="settings-page"><header className="settings-header"><h1>Settings</h1></header>
+    <div className="settings-layout"><nav className="settings-nav"><a href="#playback">Playback</a><a href="#appearance">Appearance</a><a href="#sources">Streaming sources</a><a href="#library">Local library</a><a href="#data">Data</a></nav>
+    <div className="settings-content">
+      <section className="settings-card" id="playback"><div className="settings-card-heading"><div><h2>Playback</h2></div></div><div className="settings-fields"><label>Preferred quality<select value={prefs.quality} onChange={(e) => update('quality', e.target.value)}><option value="auto">Auto</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="480p">480p</option></select></label><label>Playback speed<select value={prefs.speed} onChange={(e) => update('speed', Number(e.target.value))}>{[0.75, 1, 1.25, 1.5, 2].map((n) => <option key={n} value={n}>{n}×</option>)}</select></label><label>Subtitle preference<select value={prefs.subtitle} onChange={(e) => update('subtitle', e.target.value)}><option value="off">Off</option><option value="en">English</option><option value="ja">Japanese</option><option value="es">Spanish</option></select></label><Toggle title="Autoplay episodes" note="Start playback when you open an episode." value={prefs.autoplay} onChange={(v) => update('autoplay', v)} /><Toggle title="Play next automatically" note="Move forward when an episode ends." value={prefs.autoNext} onChange={(v) => update('autoNext', v)} /><Toggle title="Skip intros and outros" note="Use timestamps included with a source." value={prefs.autoSkip} onChange={(v) => update('autoSkip', v)} /></div></section>
+      <section className="settings-card" id="appearance"><div className="settings-card-heading"><div><h2>Appearance</h2></div></div><div className="theme-options">{(['dark', 'light', 'system'] as const).map((theme) => <button key={theme} className={`theme-option ${prefs.theme === theme ? 'selected' : ''}`} onClick={() => update('theme', theme)}><span className={`theme-swatch ${theme}`} /><span>{theme[0].toUpperCase() + theme.slice(1)}</span>{prefs.theme === theme && <b>✓</b>}</button>)}</div></section>
+      <section className="settings-card" id="sources"><div className="settings-card-heading"><div><h2>Streaming sources</h2></div><p>Add an authorized HLS, MP4, WebM, or official YouTube episode URL.</p></div><div className="provider-health">{providers.length ? providers.map((provider) => <div className="health-row" key={provider.id}><span className={provider.healthy ? 'health-dot healthy' : 'health-dot'} /><span>{provider.label}</span><small>{provider.healthy ? 'Available' : 'Needs attention'}</small></div>) : <p className="settings-help">No providers have been registered. Sources you add below are available for their episode.</p>}</div>
+        <div className="source-list">{sources.map((item) => <article className="source-item" key={item.id}><div><b>{item.label || `${item.type.toUpperCase()} source`}</b><small>Anime #{item.animeId} · Episode {item.episode} · {item.type.toUpperCase()}{item.quality ? ` · ${item.quality}` : ''}</small><small className="source-url">{item.url}</small></div><div className="source-actions"><button onClick={() => { setSource(item); setEditingId(item.id); document.getElementById('source-form')?.scrollIntoView({ behavior: 'smooth' }); }}>Edit</button><button onClick={() => void deleteSource(item.id)}>Remove</button></div></article>)}</div>
+        <form id="source-form" className="source-form" onSubmit={persistSource}><h3>{editingId ? 'Edit source' : 'Add a source'}</h3><div className="settings-fields"><label>Anime ID<input type="number" min="1" required value={source.animeId} onChange={(e) => setSource({ ...source, animeId: Number(e.target.value) })} /></label><label>Episode<input type="number" min="1" required value={source.episode} onChange={(e) => setSource({ ...source, episode: Number(e.target.value) })} /></label><label>Format<select value={source.type} onChange={(e) => setSource({ ...source, type: e.target.value as Source['type'] })}><option value="hls">HLS playlist</option><option value="mp4">MP4</option><option value="webm">WebM</option><option value="youtube">YouTube video</option></select></label><label>Quality<input value={source.quality ?? ''} placeholder="Auto / 1080p" onChange={(e) => setSource({ ...source, quality: e.target.value })} /></label><label className="field-wide">Display name<input required value={source.label} placeholder="English · 1080p" onChange={(e) => setSource({ ...source, label: e.target.value })} /></label><label className="field-wide">Authorized media URL<input type="url" required value={source.url} placeholder="https://…" onChange={(e) => setSource({ ...source, url: e.target.value })} /><small className="settings-help">Use a stable public URL only. Do not include credentials, access tokens, or signed URLs.</small></label><label className="field-wide">Audio track label<input value={source.audio ?? ''} placeholder="Japanese" onChange={(e) => setSource({ ...source, audio: e.target.value })} /></label></div>
+          <details className="optional-source"><summary>Captions and skip timestamps</summary><div className="settings-fields"><label className="field-wide">Caption URL<input type="url" placeholder="https://…/captions.vtt" value={source.subtitles?.[0]?.url ?? ''} onChange={(e) => setSource({ ...source, subtitles: e.target.value ? [{ label: source.subtitles?.[0]?.label ?? 'English', language: source.subtitles?.[0]?.language ?? 'en', url: e.target.value, type: 'vtt' }] : [] })} /></label><label>Caption label<input value={source.subtitles?.[0]?.label ?? ''} placeholder="English" onChange={(e) => setSource({ ...source, subtitles: [{ label: e.target.value, language: source.subtitles?.[0]?.language ?? 'en', url: source.subtitles?.[0]?.url ?? '', type: 'vtt' }] })} /></label><label>Language code<input value={source.subtitles?.[0]?.language ?? ''} placeholder="en" onChange={(e) => setSource({ ...source, subtitles: [{ label: source.subtitles?.[0]?.label ?? 'English', language: e.target.value, url: source.subtitles?.[0]?.url ?? '', type: 'vtt' }] })} /></label>{(['intro', 'outro'] as const).flatMap((kind) => (['start', 'end'] as const).map((edge) => <label key={`${kind}-${edge}`}>{kind[0].toUpperCase() + kind.slice(1)} {edge} (seconds)<input type="number" min="0" step="1" value={source[kind]?.[edge] ?? ''} onChange={(e) => setSegment(kind, edge, e.target.value)} /></label>))}</div></details>
+          <div className="form-actions"><button className="button-primary" disabled={busy}>{editingId ? 'Update source' : 'Save source'}</button>{editingId && <button type="button" onClick={() => { setSource(freshSource()); setEditingId(undefined); }}>Cancel edit</button>}</div></form>
+      </section>
+      <section className="settings-card" id="library"><div className="settings-card-heading"><div><h2>Local library</h2></div><p>Index videos from a folder on this PC.</p></div><form className="index-form" onSubmit={indexMedia}><label>Windows media folder<input required value={prefs.directory} placeholder="D:\Anime" onChange={(e) => update('directory', e.target.value)} /></label><label>Optional AniList ID<input type="number" min="1" value={indexAnime} placeholder="Match one series" onChange={(e) => setIndexAnime(e.target.value)} /></label><p className="settings-help">Use an absolute folder path and filenames such as <code>Series Name - 04.mp4</code>. In a mixed folder, tag each series directory with its ID, such as <code>[anilist-1604]</code>.</p><button className="button-primary" disabled={busy || !prefs.directory}>Scan folder</button>{indexResult && <p className="operation-result" role="status">{indexResult}</p>}{unmatched.length > 0 && <details><summary>{unmatched.length} file(s) need matching</summary><ul>{unmatched.map((name) => <li key={name}>{name}</li>)}</ul></details>}</form></section>
+      <section className="settings-card" id="data"><div className="settings-card-heading"><div><h2>Data & privacy</h2></div><p>Your progress stays in the local app database.</p></div><div className="data-action"><div><b>Clear watch history</b><p>Remove saved episode progress from your history.</p></div><button className="button-danger" disabled={busy} onClick={() => void clearHistory()}>Clear history</button></div></section>
+      <div className="settings-footer"><p role="status">{notice}</p><button className="button-primary" onClick={() => void saveSettings()} disabled={busy}>Save preferences</button></div>
+    </div></div>
+  </main>;
+}
+
+function Toggle({ title, note, value, onChange }: { title: string; note: string; value: boolean; onChange: (value: boolean) => void }) {
+  return <label className="toggle-row"><span><b>{title}</b><small>{note}</small></span><input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} /><i aria-hidden="true" /></label>;
+}

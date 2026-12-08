@@ -1,0 +1,158 @@
+import { randomUUID } from "node:crypto"
+import { isIP } from "node:net"
+import { isAbsolute } from "node:path"
+import { and, desc, eq } from "drizzle-orm"
+import { db } from "./db.ts"
+import { configuredSources as sourceTable, libraryEntries, progress, settings } from "./schema.ts"
+import type { ConfiguredSource, Item, LibraryEntry, LibraryStatus, Progress, Settings } from "@/lib/contracts"
+import { youtubeVideoId } from "../../lib/youtube.ts"
+import { isAnimeId } from "../../lib/anime-id.ts"
+
+export const defaultSettings: Settings = {
+  quality: "auto", speed: 1, subtitle: "off", autoplay: false, autoNext: true,
+  provider: "local", directory: "", theme: "dark", autoSkip: false,
+}
+const statuses = new Set<LibraryStatus>(["watching", "completed", "planned", "on-hold", "dropped"])
+const validEpisode = (episode: number) => Number.isSafeInteger(episode) && episode >= 1 && episode <= 10_000
+const shortText = (value: unknown, length: number) => typeof value === "string" && value.length <= length ? value : undefined
+const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : undefined
+
+function image(value: unknown) {
+  if (typeof value !== "string") return undefined
+  if (["/big-buck-bunny-poster.jpg", "/big-buck-bunny-banner.png", "/namakura-gatana.jpg", "/taros-train.jpg"].includes(value)) return value
+  try {
+    const url = new URL(value)
+    return url.protocol === "https:" && ["s4.anilist.co", "cdn.myanimelist.net"].includes(url.hostname) ? url.href : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function animeSnapshot(anime: Item): Item {
+  const title = shortText(anime?.title, 500)
+  if (!title?.trim() || !isAnimeId(anime.id) || !Array.isArray(anime.genres)) throw new Error("Invalid anime.")
+  const labels = (values: unknown) => Array.isArray(values) ? values.slice(0, 30).filter(value => shortText(value, 160) !== undefined) as string[] : []
+  return {
+    id: anime.id, malId: finite(anime.malId), title, genres: labels(anime.genres),
+    english: shortText(anime.english, 500), native: shortText(anime.native, 500), romaji: shortText(anime.romaji, 500),
+    cover: image(anime.cover), banner: image(anime.banner), description: shortText(anime.description, 12_000),
+    score: finite(anime.score), episodes: finite(anime.episodes), year: finite(anime.year),
+    season: shortText(anime.season, 50), format: shortText(anime.format, 50), status: shortText(anime.status, 50),
+    startDate: shortText(anime.startDate, 20), studios: labels(anime.studios),
+  }
+}
+
+export function getLibrary(): { entries: LibraryEntry[]; history: Progress[] } {
+  const entries = db.select().from(libraryEntries).orderBy(desc(libraryEntries.updatedAt)).all()
+  const history = db.select().from(progress).orderBy(desc(progress.updatedAt)).all()
+  return {
+    entries: entries.map(row => ({ anime: JSON.parse(row.animeJson), status: (row.status ?? undefined) as LibraryStatus | undefined, favorite: Boolean(row.favorite), updatedAt: row.updatedAt })),
+    history: history.map(row => ({ anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt })),
+  }
+}
+
+export function putLibrary(item: Item, status?: LibraryStatus | null, favorite?: boolean) {
+  const anime = animeSnapshot(item)
+  if (status != null && !statuses.has(status) || favorite !== undefined && typeof favorite !== "boolean") throw new Error("Invalid library entry.")
+  const key = eq(libraryEntries.animeId, anime.id)
+  const previous = db.select().from(libraryEntries).where(key).get()
+  const values = {
+    animeJson: JSON.stringify(anime),
+    status: status === undefined ? previous?.status ?? null : status,
+    favorite: favorite === undefined ? previous?.favorite ?? 0 : Number(favorite),
+    updatedAt: Date.now(),
+  }
+  if (values.status === null && !values.favorite) db.delete(libraryEntries).where(key).run()
+  else db.insert(libraryEntries).values({ animeId: anime.id, ...values }).onConflictDoUpdate({ target: libraryEntries.animeId, set: values }).run()
+}
+
+export function putProgress(item: Item, episode: number, position: number, duration: number) {
+  const anime = animeSnapshot(item)
+  if (!validEpisode(episode) || !Number.isFinite(position) || !Number.isFinite(duration) || position < 0 || duration <= 0 || duration > 604800) throw new Error("Invalid playback progress.")
+  const values = { animeJson: JSON.stringify(anime), position: Math.min(position, duration), duration, updatedAt: Date.now() }
+  db.insert(progress).values({ animeId: anime.id, episode, ...values }).onConflictDoUpdate({ target: [progress.animeId, progress.episode], set: values }).run()
+}
+
+export function getProgress(animeId: number, episode: number): Progress | null {
+  const row = db.select().from(progress).where(and(eq(progress.animeId, animeId), eq(progress.episode, episode))).get()
+  return row ? { anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt } : null
+}
+
+export function deleteHistory(animeId?: number, episode?: number) {
+  const where = animeId === undefined ? undefined : eq(progress.animeId, animeId)
+  db.delete(progress).where(episode === undefined ? where : and(where, eq(progress.episode, episode))).run()
+}
+
+export function getSettings(): Settings {
+  const row = db.select().from(settings).where(eq(settings.id, 1)).get()
+  return row ? { ...defaultSettings, ...JSON.parse(row.valueJson) } : { ...defaultSettings }
+}
+
+export function putSettings(input: Settings): Settings {
+  const { quality, speed, subtitle, autoplay, autoNext, provider, directory, theme, autoSkip } = input
+  if (!shortText(quality, 30) || typeof speed !== "number" || !Number.isFinite(speed) || speed < .25 || speed > 4 ||
+    shortText(subtitle, 35) === undefined || shortText(provider, 50) === undefined ||
+    shortText(directory, 1500) === undefined || directory && !isAbsolute(directory) ||
+    !["dark", "light", "system"].includes(theme) || ![autoplay, autoNext, autoSkip].every(value => typeof value === "boolean")) {
+    throw new Error("Invalid preferences. Use an absolute path for a local directory.")
+  }
+  const saved: Settings = { quality, speed, subtitle, autoplay, autoNext, provider, directory, theme, autoSkip }
+  const valueJson = JSON.stringify(saved)
+  db.insert(settings).values({ id: 1, valueJson }).onConflictDoUpdate({ target: settings.id, set: { valueJson } }).run()
+  return saved
+}
+
+export function configuredSources(animeId?: number, episode?: number): ConfiguredSource[] {
+  const condition = animeId === undefined ? undefined : eq(sourceTable.animeId, animeId)
+  const rows = db.select().from(sourceTable)
+    .where(episode === undefined ? condition : and(condition, eq(sourceTable.episode, episode)))
+    .orderBy(sourceTable.animeId, sourceTable.episode).all()
+  return rows.map(row => JSON.parse(row.valueJson) as ConfiguredSource)
+}
+
+export function addConfiguredSource(input: ConfiguredSource) {
+  const { animeId, episode, label, type, url, quality, audio, subtitles, intro, outro } = input
+  if (!isAnimeId(animeId) || !validEpisode(episode) || !shortText(label, 150)?.trim() || !["hls", "mp4", "webm", "youtube"].includes(type) ||
+    quality !== undefined && shortText(quality, 40) === undefined || audio !== undefined && shortText(audio, 60) === undefined) throw new Error("Invalid source details.")
+  const youtubeId = type === "youtube" && typeof url === "string" ? youtubeVideoId(url) : undefined
+  if (type === "youtube" && !youtubeId) throw new Error("Enter a YouTube video URL.")
+  if (type !== "youtube" && !publicVideoUrl(url)) throw new Error("Enter a public HTTP(S) source URL without credentials.")
+  if (subtitles !== undefined && (!Array.isArray(subtitles) || subtitles.length > 20 || subtitles.some(track =>
+    !track || !shortText(track.label, 150) || !shortText(track.language, 35) ||
+    track.type !== undefined && !["srt", "vtt", "ass"].includes(track.type) || !publicVideoUrl(track.url)))) {
+    throw new Error("Invalid subtitle track.")
+  }
+  for (const segment of [intro, outro]) {
+    if (segment !== undefined && (!segment || !Number.isFinite(segment.start) || !Number.isFinite(segment.end) || segment.start < 0 || segment.end <= segment.start)) throw new Error("Invalid skip timestamps.")
+  }
+  const id = input.id === undefined ? randomUUID() : input.id
+  if (typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) throw new Error("Invalid source ID.")
+  const source: ConfiguredSource = { id, animeId, episode, label, type, url: youtubeId ? `https://www.youtube.com/watch?v=${youtubeId}` : url, quality, audio, subtitles, intro, outro }
+  const values = { animeId, episode, valueJson: JSON.stringify(source) }
+  db.insert(sourceTable).values({ id, ...values }).onConflictDoUpdate({ target: sourceTable.id, set: values }).run()
+  return source
+}
+
+export function removeConfiguredSource(id: string) {
+  db.delete(sourceTable).where(eq(sourceTable.id, id)).run()
+}
+
+function publicVideoUrl(value: unknown) {
+  if (typeof value !== "string" || value.length > 2500) return false
+  try {
+    const url = new URL(value)
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "")
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || !host ||
+      [...url.searchParams.keys()].some(key => /token|signature|(?:^|[-_])auth|api[-_]?key|credential|password|^sig$|^policy$|^key-pair-id$/i.test(key))) return false
+    if (isIP(host) === 6) return /^[23][0-9a-f]{3}:/i.test(host)
+    if (isIP(host) === 4) {
+      const [a, b] = host.split(".").map(Number)
+      return a > 0 && a < 224 && a !== 10 && a !== 127 && !(a === 169 && b === 254) &&
+        !(a === 172 && b >= 16 && b <= 31) && !(a === 192 && (b === 0 || b === 168)) &&
+        !(a === 100 && b >= 64 && b <= 127) && !(a === 198 && (b === 18 || b === 19))
+    }
+    return host.includes(".") && !/\.(?:localhost|local|internal|home|lan)$/.test(host)
+  } catch {
+    return false
+  }
+}

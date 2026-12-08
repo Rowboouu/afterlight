@@ -1,0 +1,283 @@
+import type { EpisodeAudioCounts, Source } from '@/lib/contracts'
+import { getAnimeIdentity } from '../catalog'
+import { anikotoSummaryChangedSince, takeAnikotoRequestSlot, writeVerifiedAnikotoCounts } from '../library/anikoto-availability'
+import { readAnikotoCache, sqlite, writeAnikotoCache, type AnikotoCacheRow } from '../library/db'
+
+const searchUrl = 'https://anikototvapi.vercel.app/api/search?keyword='
+const apiBase = 'https://anikotoapi.site/series/'
+const timeoutMs = 10_000
+const cacheTtlMs = 5 * 60 * 1_000
+const maxStaleMs = 24 * 60 * 60 * 1_000
+const failureTtlMs = 15_000
+const maxCacheEntries = 32
+const maxTitles = 5
+const maxRequests = 8
+let seriesRetryAt = 0
+
+interface ApiEpisode {
+  number?: unknown
+  embed_url?: { sub?: unknown; dub?: unknown }
+}
+interface EpisodeData { number: number; sub?: string; dub?: string }
+interface SeriesCandidate { animeId: string; title: string; japaneseTitle: string }
+interface CachedEpisodes { expiresAt: number; episodes: EpisodeData[] | undefined; refreshFailed?: boolean }
+
+const cache = new Map<number, CachedEpisodes>()
+const pending = new Map<number, Promise<EpisodeData[] | undefined>>()
+
+function validStoredEpisodes(value: unknown): EpisodeData[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: EpisodeData[] = []
+  for (const row of value) {
+    if (!row || typeof row !== 'object') return undefined
+    const item = row as EpisodeData
+    if (!Number.isSafeInteger(item.number) || item.number < 1 ||
+      (item.sub !== undefined && validEmbedUrl(item.sub, 'sub') !== item.sub) ||
+      (item.dub !== undefined && validEmbedUrl(item.dub, 'dub') !== item.dub) || (!item.sub && !item.dub)) return undefined
+    out.push(item)
+  }
+  return out.sort((a, b) => a.number - b.number)
+}
+
+function storedEpisodes(row: AnikotoCacheRow | undefined): EpisodeData[] | undefined {
+  if (!row || !/^[1-9]\d{0,11}$/.test(row.seriesId)) return undefined
+  try {
+    return validStoredEpisodes(JSON.parse(row.episodesJson))
+  } catch { return undefined }
+}
+
+export function readCachedAnikotoAudioCounts(animeId: number, malId?: number): EpisodeAudioCounts | undefined {
+  if (!canLookupAnikoto(animeId)) return undefined
+  const row = readAnikotoCache(animeId)
+  if (!row || (malId !== undefined && row.malId !== malId) || Date.now() - row.checkedAt >= maxStaleMs) return undefined
+  const episodes = storedEpisodes(row)
+  return episodes ? countEpisodeAudio(episodes) : undefined
+}
+
+function countEpisodeAudio(episodes: EpisodeData[]): EpisodeAudioCounts {
+  const sub = new Set<number>()
+  const dub = new Set<number>()
+  for (const episode of episodes) {
+    if (episode.sub) sub.add(episode.number)
+    if (episode.dub) dub.add(episode.number)
+  }
+  return { sub: sub.size, dub: dub.size }
+}
+
+function boundedCacheSet(key: number, value: CachedEpisodes) {
+  cache.delete(key)
+  cache.set(key, value)
+  while (cache.size > maxCacheEntries) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
+function validEmbedUrl(value: unknown, audio: 'sub' | 'dub'): string | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || url.hostname !== 'megaplay.buzz' || url.port ||
+      url.username || url.password || url.search || url.hash ||
+      !new RegExp(`^/stream/s-2/\\d+/${audio}$`).test(url.pathname)) return undefined
+    return url.href
+  } catch { return undefined }
+}
+
+function normalizeTitle(value: string) {
+  return value.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+}
+
+function titleScore(candidate: SeriesCandidate, titles: string[]) {
+  const names = [candidate.title, candidate.japaneseTitle].map(normalizeTitle).filter(Boolean)
+  let score = 0
+  for (const title of titles.map(normalizeTitle)) {
+    if (!title) continue
+    for (const name of names) {
+      if (name === title) score = Math.max(score, 4)
+      else if (name.includes(title) || title.includes(name)) score = Math.max(score, 2)
+    }
+  }
+  return score
+}
+
+async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> {
+  signal.throwIfAborted()
+  const isSeries = url.startsWith(apiBase)
+  if (isSeries && (Date.now() < seriesRetryAt || !takeAnikotoRequestSlot())) {
+    throw new Error('Anikoto episode lookup is rate-limited')
+  }
+  const response = await fetch(url, {
+    signal,
+    headers: { accept: 'application/json' },
+    redirect: 'error',
+  })
+  if (isSeries && response.status === 429) {
+    const retryAfter = response.headers.get('retry-after')
+    const numeric = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1_000 : NaN
+    const until = Number.isFinite(numeric) ? Date.now() + numeric : Date.parse(retryAfter ?? '')
+    seriesRetryAt = Number.isFinite(until) ? Math.max(Date.now() + 1_000, until) : Date.now() + 120_000
+  }
+  if (!response.ok) throw new Error(`Anikoto returned ${response.status}`)
+  return response.json()
+}
+
+function parseCandidates(payload: unknown): SeriesCandidate[] {
+  if (!payload || typeof payload !== 'object') return []
+  const results = (payload as { results?: unknown }).results
+  if (!results || typeof results !== 'object') return []
+  const data = (results as { data?: unknown }).data
+  if (!Array.isArray(data)) return []
+  return data.flatMap((row): SeriesCandidate[] => {
+    if (!row || typeof row !== 'object') return []
+    const item = row as Record<string, unknown>
+    const id = typeof item.animeId === 'number' ? String(item.animeId) : item.animeId
+    if (typeof id !== 'string' || !/^[1-9]\d{0,11}$/.test(id) || typeof item.title !== 'string') return []
+    return [{ animeId: id, title: item.title, japaneseTitle: typeof item.japaneseTitle === 'string' ? item.japaneseTitle : '' }]
+  })
+}
+
+function parseVerifiedEpisodes(payload: unknown, malId: number): EpisodeData[] | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  const data = (payload as { data?: unknown }).data
+  if (!data || typeof data !== 'object') return undefined
+  const details = data as { anime?: { mal_id?: unknown }; episodes?: unknown }
+  const actual = details.anime?.mal_id
+  const verified = (typeof actual === 'number' && Number.isSafeInteger(actual) && actual === malId) ||
+    (typeof actual === 'string' && /^\d+$/.test(actual) && Number(actual) === malId)
+  if (!verified || !Array.isArray(details.episodes)) return undefined
+  const episodes = (details.episodes as ApiEpisode[]).flatMap((episode): EpisodeData[] => {
+    if (!episode || typeof episode !== 'object') return []
+    const number = episode.number
+    if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) return []
+    const sub = validEmbedUrl(episode.embed_url?.sub, 'sub')
+    const dub = validEmbedUrl(episode.embed_url?.dub, 'dub')
+    return sub || dub ? [{ number, sub, dub }] : []
+  })
+  episodes.sort((left, right) => left.number - right.number)
+  return episodes
+}
+
+async function discoverEpisodes(animeId: number, signal: AbortSignal): Promise<{ seriesId: string; malId: number; episodes: EpisodeData[] } | undefined> {
+  const identity = await getAnimeIdentity(animeId)
+  if (!identity || !Number.isSafeInteger(identity.malId) || identity.malId < 1) return undefined
+  const titles = [...new Set(identity.titles.filter(title => typeof title === 'string' && title.trim()).map(title => title.trim()))]
+    .slice(0, maxTitles)
+  if (!titles.length) return undefined
+
+  let requests = 0
+  const checked = new Set<string>()
+  for (const title of titles) {
+    if (requests >= maxRequests || signal.aborted) break
+    let found: SeriesCandidate[]
+    try {
+      requests++
+      found = parseCandidates(await fetchJson(`${searchUrl}${encodeURIComponent(title)}`, signal))
+    } catch { continue }
+    const ordered = [...new Map(found.map(candidate => [candidate.animeId, candidate])).values()]
+      .filter(candidate => !checked.has(candidate.animeId))
+      .sort((a, b) => titleScore(b, [title]) - titleScore(a, [title]))
+      .slice(0, Math.min(4, maxRequests - requests))
+    // Name ranking only controls request order. The MAL id from the detail payload proves identity.
+    for (const candidate of ordered) {
+      if (requests >= maxRequests || signal.aborted) break
+      checked.add(candidate.animeId)
+      try {
+        requests++
+        const episodes = parseVerifiedEpisodes(await fetchJson(`${apiBase}${candidate.animeId}`, signal), identity.malId)
+        if (episodes !== undefined) return { seriesId: candidate.animeId, malId: identity.malId, episodes }
+      } catch { /* Try another candidate while the shared deadline remains. */ }
+    }
+  }
+  return undefined
+}
+
+function saveVerifiedEpisodes(animeId: number, malId: number, seriesId: string, episodes: EpisodeData[]) {
+  const checkedAt = Date.now()
+  sqlite.exec('BEGIN IMMEDIATE')
+  try {
+    writeAnikotoCache(animeId, malId, seriesId, episodes, checkedAt)
+    writeVerifiedAnikotoCounts(malId, countEpisodeAudio(episodes), checkedAt)
+    sqlite.exec('COMMIT')
+  } catch (error) {
+    sqlite.exec('ROLLBACK')
+    throw error
+  }
+  boundedCacheSet(animeId, { episodes, expiresAt: checkedAt + cacheTtlMs })
+}
+
+function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined, stale: EpisodeData[] | undefined) {
+  const existing = pending.get(animeId)
+  if (existing) return existing
+  const request = (async () => {
+    const deadline = AbortSignal.timeout(timeoutMs)
+    try {
+      if (persisted && /^[1-9]\d{0,11}$/.test(persisted.seriesId)) {
+        const episodes = parseVerifiedEpisodes(await fetchJson(`${apiBase}${persisted.seriesId}`, deadline), persisted.malId)
+        if (episodes !== undefined) {
+          saveVerifiedEpisodes(animeId, persisted.malId, persisted.seriesId, episodes)
+          return episodes
+        }
+      }
+      const result = await discoverEpisodes(animeId, deadline)
+      if (result) {
+        saveVerifiedEpisodes(animeId, result.malId, result.seriesId, result.episodes)
+        return result.episodes
+      }
+    } catch { /* Reuse the last confirmed episodes while the provider recovers. */ }
+    finally { pending.delete(animeId) }
+    boundedCacheSet(animeId, { episodes: stale, expiresAt: Date.now() + failureTtlMs, refreshFailed: true })
+    return stale
+  })()
+  pending.set(animeId, request)
+  return request
+}
+
+async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<EpisodeData[] | undefined> {
+  const now = Date.now()
+  const persisted = readAnikotoCache(animeId)
+  const summaryChanged = Boolean(persisted && anikotoSummaryChangedSince(persisted.malId, persisted.checkedAt))
+  const cached = cache.get(animeId)
+  if (cached && cached.expiresAt > now && (!summaryChanged || cached.refreshFailed)) return cached.episodes
+  if (cached) cache.delete(animeId)
+
+  const age = persisted ? now - persisted.checkedAt : Infinity
+  const stored = age < maxStaleMs ? storedEpisodes(persisted) : undefined
+  if (persisted && stored && age < cacheTtlMs && !summaryChanged) {
+    writeVerifiedAnikotoCounts(persisted.malId, countEpisodeAudio(stored), persisted.checkedAt)
+    boundedCacheSet(animeId, { episodes: stored, expiresAt: persisted.checkedAt + cacheTtlMs })
+    return stored
+  }
+  const refresh = refreshEpisodes(animeId, persisted, stored)
+  return waitForRefresh ? refresh : stored ?? refresh
+}
+
+export function canLookupAnikoto(animeId: number): boolean {
+  return Number.isSafeInteger(animeId) && animeId > 0
+}
+
+export async function anikotoEpisodes(animeId: number, waitForRefresh = false): Promise<number[]> {
+  if (!canLookupAnikoto(animeId)) return []
+  const episodes = await loadEpisodes(animeId, waitForRefresh)
+  return episodes?.map(episode => episode.number) ?? []
+}
+
+export async function anikotoSources(animeId: number, episode: number): Promise<Source[]> {
+  if (!canLookupAnikoto(animeId) || !Number.isSafeInteger(episode) || episode < 1) return []
+  const entries = await loadEpisodes(animeId)
+  const entry = entries?.find(item => item.number === episode)
+  if (!entry) return []
+  return (['sub', 'dub'] as const).flatMap<Source>(audio => {
+    const url = entry[audio]
+    return url ? [{
+      id: `anikoto-${animeId}-${episode}-${audio}`,
+      provider: 'remote',
+      label: `Anikoto - ${audio === 'sub' ? 'Sub' : 'Dub'}`,
+      type: 'embed',
+      url,
+      audio,
+    }] : []
+  })
+}

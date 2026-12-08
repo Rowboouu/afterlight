@@ -1,0 +1,57 @@
+﻿"use client"
+
+import Image from "next/image"
+import Link from "next/link"
+import { Clapperboard, Star } from "lucide-react"
+import type { Item, Progress } from "@/lib/contracts"
+import { AvailabilityLabel, useHomeEpisodeAvailability } from "./episode-availability"
+import "./catalog.css"
+
+export function titleOf(item: Item) {
+  return item.english || item.title || item.romaji || item.native
+}
+
+export function yearOf(item: Item) {
+  return item.year || (item.startDate ? Number(item.startDate.slice(0, 4)) : undefined)
+}
+
+export const scoreOf = (item: Item) => ((item.score ?? 0) / 10).toFixed(1)
+
+export function Poster({ item, progress }: { item: Item; progress?: Progress }) {
+  const showAvailability = useHomeEpisodeAvailability()
+  const title = titleOf(item)
+  const heading = progress ? `Watch ${title}, episode ${progress.episode}` : `View ${title}`
+  const link = progress ? `/watch/${item.id}/${progress.episode}` : `/anime/${item.id}`
+  return (
+    <article className="catalog-card max-h-[390px] w-full max-w-[180px]">
+      <Link className="catalog-card__link" href={link} aria-label={heading} prefetch={false}>
+        <div className="catalog-card__poster w-full max-h-[270px]">
+          {item.cover ? <Image src={item.cover} alt="" fill sizes="(max-width: 700px) 45vw, 180px" /> : <Clapperboard className="catalog-image-fallback" aria-hidden="true" size={26} />}
+          {!progress && item.score != null && <span className="catalog-card__score"><Star size={12} fill="currentColor" /> {scoreOf(item)}</span>}
+          {progress && <span className="catalog-card__progress"><span style={{ width: `${Math.min(100, 100 * progress.position / progress.duration)}%` }} /></span>}
+          <AvailabilityLabel id={item.id} malId={item.malId} expected={item.episodes} onArtwork />
+        </div>
+        <div className="catalog-card__body">
+          <div className="catalog-card__title">{title}</div>
+          <div className="catalog-card__sub">{progress ? `Episode ${progress.episode}` : [yearOf(item), item.format?.replaceAll("_", " "), !showAvailability && item.episodes && `${item.episodes} eps`].filter(Boolean).join(" · ")}</div>
+        </div>
+      </Link>
+    </article>
+  )
+}
+
+export function Strip({ title, items, history, href }: { title: string; items?: Item[]; history?: Progress[]; href?: string }) {
+  if (!items?.length && !history?.length) return null
+  return (
+    <section className="catalog-section">
+      <div className="catalog-section__head">
+        <h2>{title}</h2>
+        {href && <Link className="catalog-button catalog-button--small" href={href}>View all</Link>}
+      </div>
+      <div className="catalog-strip">
+        {items?.map(item => <Poster item={item} key={item.id} />)}
+        {history?.map(entry => <Poster item={entry.anime} progress={entry} key={`${entry.anime.id}-${entry.episode}`} />)}
+      </div>
+    </section>
+  )
+}

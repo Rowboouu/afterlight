@@ -1,0 +1,14 @@
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const dbPath = resolve(process.env.ANIME_DB_PATH ?? resolve(root, 'data', 'anime.sqlite'));
+import { mkdirSync } from 'node:fs';
+mkdirSync(dirname(dbPath), { recursive: true });
+const db = new DatabaseSync(dbPath);
+db.exec(readFileSync(resolve(root, 'drizzle/0000_init.sql'), 'utf8'));
+db.exec(readFileSync(resolve(root, 'drizzle/0001_anikoto_cache.sql'), 'utf8'));
+db.exec(readFileSync(resolve(root, 'drizzle/0002_anikoto_availability.sql'), 'utf8'));
+db.close();
+console.log(`Initialized ${dbPath}`);

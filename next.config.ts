@@ -1,0 +1,26 @@
+import type { NextConfig } from "next"
+
+const config: NextConfig = {
+  poweredByHeader: false,
+  agentRules: false,
+  experimental: { agentUpgrade: false },
+  images: {
+    maximumRedirects: 0,
+    remotePatterns: [
+      { protocol: "https", hostname: "s4.anilist.co" },
+      { protocol: "https", hostname: "cdn.myanimelist.net" },
+      { protocol: "https", hostname: "cdn.anipixcdn.co", port: "", pathname: "/thumbnail/*", search: "" },
+    ],
+  },
+  async headers() {
+    return [{
+      source: "/:path*",
+      headers: [
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "X-Frame-Options", value: "DENY" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+      ],
+    }]
+  },
+}
+export default config
