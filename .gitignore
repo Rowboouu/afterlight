@@ -10,3 +10,6 @@ npm-debug.log*
 .pnpm-store/
 .vercel/
 /supabase/.temp/
+/.swc
+/.workflow-data/
+/src/app/.well-known/workflow/

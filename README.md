@@ -39,7 +39,21 @@ The database defaults to `data/anime.sqlite`. To set a different location, copy 
 3. In Supabase Authentication, keep email sign-in enabled, disable public sign-ups, and add the invited email addresses as confirmed users under **Users**. Use the **Magic Link** template with `{{ .ConfirmationURL }}`. Set **Site URL** to the deployed origin and add its `/auth/callback` URL to **Redirect URLs**. Add the local callback URL if you're testing on a PC. Open the link in the same browser that requested it. Supabase's default mail service only delivers to project team addresses, so configure custom SMTP before inviting friends. [Passwordless sign-in](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
 4. With the Supabase variables set locally, run `pnpm.cmd run publish:anikoto` to copy the latest SQLite episode-count snapshot to Supabase. If there is no snapshot yet, run `pnpm.cmd run sync:anikoto` first. The publish command sends MAL IDs and Sub/Dub counts.
 
-The hosted preview starts with empty personal libraries and uses the built-in web providers. Local media folders and manually configured sources are available in local mode. The daily Windows task continues to update SQLite. Run the publish command to refresh the hosted snapshot during the preview. The full upstream refresh can exceed a Vercel Hobby function's runtime, so it needs a resumable job before moving to a Vercel schedule. [Vercel function limits](https://vercel.com/docs/functions/limitations)
+The hosted preview starts with empty personal libraries and uses the built-in web providers. Local media folders and manually configured sources are available in local mode. The daily Windows task continues to update SQLite. Run the publish command to refresh the hosted snapshot during a preview.
+
+### Daily hosted episode-count sync
+
+1. Apply the latest migration with `pnpm.cmd supabase db push --remote`. The cron migration adds a lease so duplicate deliveries cannot overlap or publish a partial snapshot.
+2. In Vercel, set `CRON_SECRET` in the **Production** environment along with the Supabase variables above. Generate a random value locally with the following command and paste it directly into Vercel.
+
+   ```powershell
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+   ```
+
+3. Deploy the Git commit containing `vercel.json` to **Production**. Vercel registers `/api/cron/anikoto-summary` at `0 19 * * *` UTC, which is 3:00 a.m. Asia/Manila. On Hobby it can start any time in the scheduled hour. The schedule applies to Production. [Vercel cron configuration](https://vercel.com/docs/schedules/cron-jobs) · [Hobby timing](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
+4. Open the project's **Cron Jobs** page in Vercel and use **Run** to test. The endpoint returns a workflow run ID when queued. Check the resulting run in **Workflows**. Once it finishes, `anikoto_sync_control` in Supabase will have a fresh `cloud_cron` timestamp. The `summary` timestamp tracks the snapshot used on Home. [Running and monitoring Vercel cron jobs](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs)
+
+The workflow downloads the feed one page at a time, shares the site's Anikoto request limit, and publishes the refreshed snapshot only after every page passes validation. If a page fails, Home keeps the last complete snapshot. [Vercel Workflow](https://vercel.com/workflows)
 
 Signed-in users can open **Profile** from the header to set a display name and choose a bundled avatar. Supabase saves the name and avatar ID in the user's account metadata. Portraits come from AniList. [Hitagi Senjougahara](https://anilist.co/character/22037) · [Frieren](https://anilist.co/character/176754) · [Spike Spiegel](https://anilist.co/character/1) · [Satoru Gojo](https://anilist.co/character/127691)
 

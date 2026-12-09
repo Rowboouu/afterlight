@@ -5,5 +5,5 @@ import nextTypescript from "eslint-config-next/typescript"
 export default defineConfig(
   ...nextVitals,
   ...nextTypescript,
-  globalIgnores([".next/**", "next-env.d.ts", "data/**", ".npm-cache/**", ".pnpm-store/**"]),
+  globalIgnores([".next/**", "next-env.d.ts", "data/**", ".npm-cache/**", ".pnpm-store/**", ".workflow-data/**", "src/app/.well-known/workflow/**"]),
 )

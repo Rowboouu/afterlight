@@ -19,7 +19,7 @@ before(async () => {
     grant usage on schema auth to authenticated;
     insert into auth.users values ('${alice}'), ('${bob}');
   `)
-  for (const migration of ["202612090001_hosted_user_data.sql", "202612090002_replace_anikoto_summary.sql"]) {
+  for (const migration of ["202612090001_hosted_user_data.sql", "202612090002_replace_anikoto_summary.sql", "202612090003_hosted_anikoto_cron.sql"]) {
     await db.exec(await readFile(new URL(`../supabase/migrations/${migration}`, import.meta.url), "utf8"))
   }
 })
@@ -88,6 +88,34 @@ test("shared count updates preserve verified checks and reject stale snapshots",
     ])
     assert.deepEqual((await db.query("select sub_count, dub_count from anikoto_verified_counts")).rows, [{ sub_count: 12, dub_count: 6 }])
     await assert.rejects(db.query("select public.replace_anikoto_summary('[]', 300)"), { code: "22023" })
+  } finally {
+    await db.exec("reset role")
+  }
+})
+
+test("cloud cron lease is service-only, fences expired owners, and publishes once per UTC day", async () => {
+  assert.equal((await db.query("select has_function_privilege('service_role', 'public.begin_anikoto_cron_sync(text,bigint)', 'execute') as allowed")).rows[0].allowed, true)
+  assert.equal((await db.query("select has_function_privilege('authenticated', 'public.finish_anikoto_cron_sync(text,jsonb,bigint)', 'execute') as allowed")).rows[0].allowed, false)
+  await db.exec("set role service_role")
+  try {
+    // An earlier SQLite/manual summary timestamp does not count as a cloud success.
+    assert.equal((await db.query("select public.begin_anikoto_cron_sync('first', 1700000000000) as ok")).rows[0].ok, true)
+    assert.equal((await db.query("select public.begin_anikoto_cron_sync('other', 1700000001000) as ok")).rows[0].ok, false)
+    // The lease expires after 30 minutes; a new owner takes over and fences the old run.
+    assert.equal((await db.query("select public.begin_anikoto_cron_sync('takeover', 1700001800001) as ok")).rows[0].ok, true)
+    assert.equal((await db.query("select public.finish_anikoto_cron_sync('first', '[{\"mal_id\":11,\"sub_count\":2,\"dub_count\":1}]', 1700001800002) as ok")).rows[0].ok, false)
+    assert.equal((await db.query("select public.finish_anikoto_cron_sync('takeover', '[{\"mal_id\":11,\"sub_count\":2,\"dub_count\":1}]', 1700001800003) as ok")).rows[0].ok, true)
+    assert.equal((await db.query("select public.finish_anikoto_cron_sync('takeover', '[{\"mal_id\":22,\"sub_count\":9,\"dub_count\":0}]', 1700001800004) as ok")).rows[0].ok, true)
+    assert.deepEqual((await db.query("select mal_id, sub_count, dub_count from anikoto_summary_snapshot")).rows, [
+      { mal_id: 11, sub_count: 2, dub_count: 1 },
+    ])
+    assert.equal((await db.query("select public.begin_anikoto_cron_sync('duplicate-day', 1700001801000) as ok")).rows[0].ok, false)
+    assert.deepEqual((await db.query("select updated_at from anikoto_sync_control where control_key = 'cloud_cron'")).rows, [{ updated_at: 1700001800003 }])
+
+    assert.equal((await db.query("select public.begin_anikoto_cron_sync('tomorrow', 1700086400000) as ok")).rows[0].ok, true)
+    await db.exec("select public.replace_anikoto_summary('[{\"mal_id\":30,\"sub_count\":2,\"dub_count\":0}]', 1700086400010)")
+    assert.equal((await db.query("select public.finish_anikoto_cron_sync('tomorrow', '[{\"mal_id\":40,\"sub_count\":1,\"dub_count\":0}]', 1700086400020) as ok")).rows[0].ok, false)
+    assert.deepEqual((await db.query("select mal_id from anikoto_summary_snapshot")).rows, [{ mal_id: 30 }])
   } finally {
     await db.exec("reset role")
   }

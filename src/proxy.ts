@@ -6,6 +6,7 @@ export async function proxy(request: NextRequest) {
   if (!hostedMode()) return NextResponse.next()
 
   const { pathname } = request.nextUrl
+  if (pathname === "/api/cron/anikoto-summary") return NextResponse.next()
   const origin = hostedOrigin(request)
   const isApi = pathname.startsWith("/api/")
   const isAuthPath = pathname === "/sign-in" || pathname.startsWith("/auth/")
@@ -48,5 +49,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?)$).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|\\.well-known/workflow/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?)$).*)"],
 }
