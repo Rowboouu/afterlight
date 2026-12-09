@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { isIP } from "node:net"
 import { isAbsolute } from "node:path"
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, lt } from "drizzle-orm"
 import { db } from "./db.ts"
 import { configuredSources as sourceTable, libraryEntries, progress, settings } from "./schema.ts"
 import type { ConfiguredSource, Item, LibraryEntry, LibraryStatus, Progress, Settings } from "@/lib/contracts"
@@ -44,11 +44,19 @@ export function animeSnapshot(anime: Item): Item {
 
 export function getLibrary(): { entries: LibraryEntry[]; history: Progress[] } {
   const entries = db.select().from(libraryEntries).orderBy(desc(libraryEntries.updatedAt)).all()
-  const history = db.select().from(progress).orderBy(desc(progress.updatedAt)).all()
   return {
     entries: entries.map(row => ({ anime: JSON.parse(row.animeJson), status: (row.status ?? undefined) as LibraryStatus | undefined, favorite: Boolean(row.favorite), updatedAt: row.updatedAt })),
-    history: history.map(row => ({ anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt })),
+    history: getHistory(),
   }
+}
+
+function toProgress(row: typeof progress.$inferSelect): Progress {
+  return { anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt }
+}
+
+export function getHistory(limit?: number): Progress[] {
+  const query = db.select().from(progress).orderBy(desc(progress.updatedAt), progress.animeId, progress.episode)
+  return (limit === undefined ? query : query.limit(limit)).all().map(toProgress)
 }
 
 export function validateLibraryChange(status?: LibraryStatus | null, favorite?: boolean) {
@@ -74,6 +82,10 @@ export function validateProgress(episode: number, position: number, duration: nu
   if (!validEpisode(episode) || !Number.isFinite(position) || !Number.isFinite(duration) || position < 0 || duration <= 0 || duration > 604800) throw new Error("Invalid playback progress.")
 }
 
+export function validateEpisodeStart(episode: number) {
+  if (!validEpisode(episode)) throw new Error("Invalid playback progress.")
+}
+
 export function putProgress(item: Item, episode: number, position: number, duration: number) {
   const anime = animeSnapshot(item)
   validateProgress(episode, position, duration)
@@ -81,9 +93,21 @@ export function putProgress(item: Item, episode: number, position: number, durat
   db.insert(progress).values({ animeId: anime.id, episode, ...values }).onConflictDoUpdate({ target: [progress.animeId, progress.episode], set: values }).run()
 }
 
+export function recordEpisodeStart(item: Item, episode: number) {
+  const anime = animeSnapshot(item)
+  validateEpisodeStart(episode)
+  const animeJson = JSON.stringify(anime)
+  const now = Date.now()
+  // A replay refreshes recency while retaining any measured playback position.
+  db.insert(progress).values({ animeId: anime.id, episode, animeJson, position: 0, duration: 0, updatedAt: now })
+    .onConflictDoUpdate({
+      target: [progress.animeId, progress.episode], set: { updatedAt: now }, setWhere: lt(progress.updatedAt, now),
+    }).run()
+}
+
 export function getProgress(animeId: number, episode: number): Progress | null {
   const row = db.select().from(progress).where(and(eq(progress.animeId, animeId), eq(progress.episode, episode))).get()
-  return row ? { anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt } : null
+  return row ? toProgress(row) : null
 }
 
 export function deleteHistory(animeId?: number, episode?: number) {

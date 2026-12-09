@@ -4,18 +4,22 @@ import { getLibraryForRequest } from "@/server/hosted/library"
 import { getAnikotoRankings } from "@/server/providers/anikoto-ranking"
 import { Strip } from "@/components/catalog/catalog"
 import { Featured } from "@/components/catalog/featured"
+import { RecentlyWatched } from "@/components/catalog/recently-watched"
 import { HomeTopAnime } from "@/components/catalog/home-top-anime"
 import { TopAnimeLoading } from "@/components/catalog/top-anime"
 import { EpisodeAvailabilityProvider } from "@/components/catalog/episode-availability"
+import { mostRecentPerAnime } from "@/lib/watch-history"
 import "@/components/catalog/catalog.css"
 
 export const dynamic = "force-dynamic"
 
 export default async function HomePage() {
   const rankingRequest = getAnikotoRankings().catch(() => undefined)
-  const data = await getHome().catch(() => undefined)
-  const { history, entries } = await getLibraryForRequest()
-  const recent = history.slice(0, 12)
+  const [data, { history, entries }] = await Promise.all([
+    getHome().catch(() => undefined),
+    getLibraryForRequest(),
+  ])
+  const recent = mostRecentPerAnime(history, 12)
   const watchlist = entries.filter(entry => entry.status || entry.favorite).map(entry => entry.anime).slice(0, 12)
   const rankingCatalog = [...Object.values(data ?? {}).flat(), ...recent.map(entry => entry.anime), ...watchlist]
   return (
@@ -25,7 +29,7 @@ export default async function HomePage() {
       {!data && <p className="catalog-notice" role="status">The anime catalog is temporarily unavailable. Your library and the open film are still accessible.</p>}
       <div className="grid gap-x-8 gap-y-8 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,23rem)] lg:items-start">
         <div className="min-w-0">
-          <Strip title="Recently watched" history={recent} href="/library" />
+          <RecentlyWatched initialHistory={recent} />
           <Strip title="Trending now" items={data?.trending} />
         </div>
         <Suspense fallback={<TopAnimeLoading />}>

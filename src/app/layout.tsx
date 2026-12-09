@@ -3,6 +3,7 @@ import Link from "next/link"
 import { cookies } from "next/headers"
 import { Navigation } from "@/components/navigation"
 import { hostedMode } from "@/server/hosted/config"
+import { isAvatarId, profileAvatarCookie } from "@/lib/profile"
 import "./globals.css"
 
 export const metadata: Metadata = {
@@ -12,11 +13,14 @@ export const metadata: Metadata = {
 }
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  const theme = (await cookies()).get("theme")?.value
+  const jar = await cookies()
+  const theme = jar.get("theme")?.value
+  const hosted = hostedMode()
+  const avatar = jar.get(profileAvatarCookie)?.value
   return (
     <html lang="en" data-theme={theme === "light" || theme === "system" ? theme : "dark"}>
       <body>
-        <Navigation hosted={hostedMode()} />
+        <Navigation hosted={hosted} avatarId={hosted && isAvatarId(avatar) ? avatar : null} />
         {children}
         <footer className="site-footer">
           <Link className="brand" href="/">Afterlight</Link>

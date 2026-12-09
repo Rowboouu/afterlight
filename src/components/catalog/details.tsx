@@ -5,10 +5,12 @@ import Link from 'next/link'
 import { Suspense, use, useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Heart, Play, Star, type LucideIcon } from 'lucide-react'
 import type { AnimeDetail, LibraryEntry, LibraryStatus } from '@/lib/contracts'
+import { preloadWatch, rememberWatchEpisodes } from '@/lib/watch-episodes'
+import { libraryStatusOptions } from '@/lib/library-statuses'
 import { Dropdown } from '@/components/ui/dropdown'
 import { scoreOf, titleOf, yearOf } from './catalog'
 
-const statuses: { value: LibraryStatus | ''; label: string }[] = [{value:'',label:'Set library status'}, {value:'watching',label:'Watching'}, {value:'planned',label:'Plan to watch'}, {value:'completed',label:'Completed'}, {value:'on-hold',label:'On hold'}, {value:'dropped',label:'Dropped'}]
+const statuses = [{ value: '' as const, label: 'Set library status' }, ...libraryStatusOptions]
 const episodeLoading = <p className="catalog-state" role="status">Loading episodes…</p>
 
 type EpisodePreviews = Record<number, { thumbnail?: string; title?: string }>
@@ -77,7 +79,11 @@ function EpisodeLinks({ animeId, episodes, previews, officialArtwork, artwork }:
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 2xl:grid-cols-6">
       {list.slice(pageStart, pageStart + episodesPerPage).map(episode => {
         const fallback = <EpisodeArtwork thumbnail={officialArtwork[episode]} fallback={artwork} />
-        return <Link className="group block w-full max-w-[22rem] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)] transition-colors hover:border-[var(--accent)]" href={`/watch/${animeId}/${episode}`} key={episode} prefetch={false}>
+        return <Link className="group block w-full max-w-[22rem] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)] transition-colors hover:border-[var(--accent)]" href={`/watch/${animeId}/${episode}`} key={episode} prefetch={false}
+          onNavigate={() => {
+            rememberWatchEpisodes(animeId, list)
+            preloadWatch(animeId, episode)
+          }}>
           <div className="relative isolate aspect-video overflow-hidden bg-linear-to-br from-neutral-800 to-neutral-950">
             {previews ? <Suspense fallback={fallback}><EpisodePreview episode={episode} previews={previews} official={officialArtwork[episode]} artwork={artwork} /></Suspense> : fallback}
             <span className="pointer-events-none absolute inset-0 z-20 grid place-items-center" aria-hidden="true">

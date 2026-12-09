@@ -28,7 +28,7 @@ export function Poster({ item, progress }: { item: Item; progress?: Progress }) 
         <div className="catalog-card__poster w-full max-h-[270px]">
           {item.cover ? <Image src={item.cover} alt="" fill sizes="(max-width: 700px) 45vw, 180px" /> : <Clapperboard className="catalog-image-fallback" aria-hidden="true" size={26} />}
           {!progress && item.score != null && <span className="catalog-card__score"><Star size={12} fill="currentColor" /> {scoreOf(item)}</span>}
-          {progress && <span className="catalog-card__progress"><span style={{ width: `${Math.min(100, 100 * progress.position / progress.duration)}%` }} /></span>}
+          {progress && progress.duration > 0 && <span className="catalog-card__progress"><span style={{ width: `${Math.min(100, 100 * progress.position / progress.duration)}%` }} /></span>}
           <AvailabilityLabel id={item.id} malId={item.malId} expected={item.episodes} onArtwork />
         </div>
         <div className="catalog-card__body">

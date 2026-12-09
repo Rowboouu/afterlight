@@ -7,10 +7,17 @@ import { setTimeout as delay } from "node:timers/promises"
 import { after, before, test } from "node:test"
 
 const userId = "00000000-0000-0000-0000-000000000001"
+const otherUserId = "00000000-0000-0000-0000-000000000002"
 const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url")
 const expiresAt = Math.floor(Date.now() / 1_000) + 3_600
-const token = `${encode({ alg: "HS256", typ: "JWT" })}.${encode({ exp: expiresAt, sub: userId })}.fixture`
-const cookie = `sb-127-auth-token=base64-${encode({ access_token: token, refresh_token: "fixture", expires_at: expiresAt })}`
+const makeToken = id => `${encode({ alg: "HS256", typ: "JWT" })}.${encode({ exp: expiresAt, sub: id })}.fixture`
+const makeCookie = access_token => `sb-127-auth-token=base64-${encode({ access_token, refresh_token: "fixture", expires_at: expiresAt })}`
+const token = makeToken(userId)
+const otherToken = makeToken(otherUserId)
+const cookie = makeCookie(token)
+const primaryUser = { id: userId, aud: "authenticated", email: "member@example.test", user_metadata: { retained: true } }
+const otherUser = { id: otherUserId, aud: "authenticated", email: "friend@example.test", user_metadata: {} }
+const usersByAuthorization = new Map([[`Bearer ${token}`, primaryUser], [`Bearer ${otherToken}`, otherUser]])
 const calls = []
 let app
 let upstream
@@ -39,17 +46,39 @@ before(async () => {
       }
       return response.end(JSON.stringify({
         access_token: token, refresh_token: "fixture", expires_at: expiresAt, expires_in: 3_600,
-        token_type: "bearer", user: { id: userId, aud: "authenticated" },
+        token_type: "bearer", user: primaryUser,
       }))
     }
-    if (request.headers.authorization !== `Bearer ${token}`) {
+    const user = usersByAuthorization.get(request.headers.authorization)
+    if (!user) {
       response.statusCode = 401
       return response.end('{"message":"Invalid token"}')
     }
-    if (pathname === "/auth/v1/user") return response.end(JSON.stringify({ id: userId, aud: "authenticated" }))
+    if (pathname === "/auth/v1/user") {
+      if (request.method === "PUT") {
+        const chunks = []
+        for await (const chunk of request) chunks.push(chunk)
+        const { data } = JSON.parse(Buffer.concat(chunks).toString())
+        calls.push({ updatedProfileMetadata: data })
+        user.user_metadata = { ...user.user_metadata, ...data }
+      }
+      return response.end(JSON.stringify(user))
+    }
+    if (pathname === "/auth/v1/logout") {
+      response.statusCode = 204
+      return response.end()
+    }
     if (pathname === "/rest/v1/settings") return response.end('[{"value_json":{"theme":"light"}}]')
     if (pathname === "/rest/v1/library_entries" || pathname === "/rest/v1/progress") {
-      calls.push({ table: pathname.split("/").at(-1), filter: url.searchParams.get("user_id") })
+      let body = null
+      if (request.method === "POST" || request.method === "PATCH") {
+        const chunks = []
+        for await (const chunk of request) chunks.push(chunk)
+        if (chunks.length) body = JSON.parse(Buffer.concat(chunks).toString())
+      }
+      calls.push({ table: pathname.split("/").at(-1), method: request.method,
+        filter: url.searchParams.get("user_id"), animeFilter: url.searchParams.get("anime_id"),
+        episodeFilter: url.searchParams.get("episode"), body })
       return response.end("[]")
     }
     response.statusCode = 404
@@ -138,4 +167,60 @@ test("hosted library queries use the verified account and block foreign-origin w
   })
   assert.equal(foreign.status, 403)
   assert.equal((await fetch(base + "/api/media/test", { headers: { Cookie: cookie } })).status, 403)
+})
+
+test("hosted started progress writes are scoped to the verified account", async () => {
+  const anime = { id: -1, malId: null, title: "Big Buck Bunny", image: "https://images.example/bunny.jpg",
+    episodes: 1, year: null, genres: [], synopsis: "A short film.", rating: null }
+  const response = await fetch(base + "/api/store/progress", {
+    method: "PUT", headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ anime, episode: 1, started: true }),
+  })
+  assert.equal(response.status, 200, await response.clone().text())
+  const writes = calls.filter(call => call.table === "progress" && ["POST", "PATCH"].includes(call.method))
+  assert.ok(writes.some(call => call.method === "POST" && call.body?.user_id === userId
+    && call.body?.position === 0 && call.body?.duration === 0 && call.body?.episode === 1))
+  assert.ok(writes.some(call => call.method === "PATCH" && call.filter === `eq.${userId}`
+    && call.animeFilter === "eq.-1" && call.episodeFilter === "eq.1"))
+})
+
+test("hosted profiles save only allowed fields to the signed-in account", async () => {
+  const profileUrl = base + "/api/profile"
+  const getProfile = async (cookies = cookie) => {
+    const response = await fetch(profileUrl, { headers: { Cookie: cookies } })
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get("cache-control"), /\bno-store\b/)
+    return response.json()
+  }
+  assert.equal((await fetch(profileUrl)).status, 401)
+  assert.deepEqual(await getProfile(), { profile: { displayName: "", avatarId: null }, email: "member@example.test" })
+  const update = (data, origin = base) => fetch(profileUrl, {
+    method: "PUT", headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  })
+  assert.equal((await update({ displayName: "Afterlight", avatarId: "hitagi" }, "https://outside.example")).status, 403)
+  assert.equal((await update({ displayName: "Afterlight", avatarId: "https://outside.example/image.png" })).status, 400)
+  assert.equal((await update({ displayName: "Afterlight", avatarId: "hitagi", role: "admin" })).status, 400)
+  assert.equal((await update({ displayName: "x".repeat(2100), avatarId: null })).status, 413)
+  const saved = await update({ displayName: "  Afterlight  ", avatarId: "hitagi" })
+  assert.equal(saved.status, 200, await saved.clone().text())
+  assert.ok(saved.headers.getSetCookie().some(value => value.startsWith("afterlight-avatar=hitagi;") && value.includes("HttpOnly")))
+  assert.deepEqual(calls.filter(call => call.updatedProfileMetadata), [
+    { updatedProfileMetadata: { afterlight_profile: { displayName: "Afterlight", avatarId: "hitagi" } } },
+  ])
+  assert.equal(primaryUser.user_metadata.retained, true)
+  assert.deepEqual(await getProfile(), { profile: { displayName: "Afterlight", avatarId: "hitagi" }, email: "member@example.test" })
+  assert.deepEqual(await getProfile(makeCookie(otherToken)), { profile: { displayName: "", avatarId: null }, email: "friend@example.test" })
+  const page = await fetch(base + "/profile", { headers: { Cookie: cookie + "; afterlight-avatar=hitagi" } })
+  assert.match(await page.text(), /<img[^>]+src="\/avatars\/hitagi\.webp"/)
+  const reset = await update({ displayName: "", avatarId: null })
+  assert.equal(reset.status, 200)
+  const resetCookie = reset.headers.getSetCookie().find(value => value.startsWith("afterlight-avatar=;"))
+  assert.match(resetCookie ?? "", /Expires=Thu, 01 Jan 1970/i)
+  assert.deepEqual(await getProfile(), { profile: { displayName: "", avatarId: null }, email: "member@example.test" })
+  const signOut = await fetch(base + "/auth/sign-out", {
+    method: "POST", headers: { Cookie: cookie + "; afterlight-avatar=hitagi", Origin: base }, redirect: "manual",
+  })
+  assert.equal(signOut.status, 303)
+  assert.ok(signOut.headers.getSetCookie().some(value => value.startsWith("afterlight-avatar=;")))
 })

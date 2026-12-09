@@ -1,11 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, Captions, ChevronLeft, ChevronRight, Maximize2, Mic, Minimize2, PictureInPicture2 } from 'lucide-react';
-import type { AnimeDetail, Item, Progress, Source, Settings } from '@/lib/contracts';
+import type { AnimeDetail, Item, Source, Settings } from '@/lib/contracts';
+import { notifyWatchHistoryChanged } from '@/lib/watch-history';
+import { loadWatch, preloadWatch, readWatchEpisodes } from '@/lib/watch-episodes';
 import { youtubeVideoId } from '@/lib/youtube';
 import YouTubeEpisode from './YouTubeEpisode';
 import { CommunityEpisode } from './CommunityEpisode';
@@ -15,8 +17,8 @@ import type Artplayer from 'artplayer';
 import type Hls from 'hls.js';
 import './playback.css';
 
-type WatchResponse = { sources: Source[]; episodes: number[]; settings: Settings; progress: Progress | null };
 type SaveState = 'idle' | 'saved' | 'saving' | 'error';
+type ProgressUpdate = { position: number; duration: number } | { started: true };
 
 export default function Playback({ anime, episode }: { anime: AnimeDetail; episode: number }) {
   const router = useRouter();
@@ -31,7 +33,7 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
   const playbackPositionRef = useRef<number | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
   const [selected, setSelected] = useState(0);
-  const [episodes, setEpisodes] = useState<number[]>([]);
+  const [availableEpisodes, setAvailableEpisodes] = useState<number[] | undefined>(() => readWatchEpisodes(anime.id));
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -50,15 +52,13 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    async function loadWatch() {
+    async function loadEpisode() {
       if (signal.aborted) return;
       try {
-        const response = await fetch(`/api/store/watch?animeId=${anime.id}&episode=${episode}`, { signal });
-        if (!response.ok) throw new Error('Could not load episode');
-        const data = await response.json() as WatchResponse;
+        const data = await loadWatch(anime.id, episode, signal);
         if (signal.aborted) return;
         setSources(data.sources);
-        setEpisodes(data.episodes);
+        setAvailableEpisodes(data.episodes);
         setSettings(data.settings);
         setPlaybackSpeed(data.settings.speed);
         if (data.settings.subtitle !== 'off') setCaption(data.settings.subtitle);
@@ -75,24 +75,34 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
       }
     }
     // A mount discarded before the next microtask does not start an upstream lookup.
-    queueMicrotask(() => void loadWatch());
+    queueMicrotask(() => void loadEpisode());
     return () => controller.abort();
   }, [anime.id, episode]);
 
   const source = sources[selected];
   const artwork = anime.banner || anime.cover;
   const videoId = source?.type === 'youtube' ? youtubeVideoId(source.url) : undefined;
-  const saveAt = useCallback(async (position: number, duration: number) => {
-    if (!Number.isFinite(duration) || !Number.isFinite(position) || duration <= 0 || position <= 0) return;
-    playbackPositionRef.current = position;
+  const animeSnapshot = useMemo<Item>(() => ({
+    id: anime.id, malId: anime.malId, title: anime.title, cover: anime.cover, genres: anime.genres,
+    english: anime.english, romaji: anime.romaji, year: anime.year, format: anime.format, episodes: anime.episodes,
+  }), [anime]);
+  const saveUpdate = useCallback(async (update: ProgressUpdate) => {
     setSaveState('saving');
     try {
-      const snapshot: Item = { id: anime.id, malId: anime.malId, title: anime.title, cover: anime.cover, genres: anime.genres, english: anime.english, romaji: anime.romaji, year: anime.year, format: anime.format, episodes: anime.episodes };
-      const response = await fetch('/api/store/progress', { method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ anime: snapshot, episode, position, duration }) });
+      const response = await fetch('/api/store/progress', {
+        method: 'PUT', keepalive: true, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ anime: animeSnapshot, episode, ...update }),
+      });
       if (!response.ok) throw new Error('save failed');
       setSaveState('saved');
+      notifyWatchHistoryChanged();
     } catch { setSaveState('error'); }
-  }, [anime, episode]);
+  }, [animeSnapshot, episode]);
+  const saveAt = useCallback((position: number, duration: number) => {
+    if (!Number.isFinite(duration) || !Number.isFinite(position) || duration <= 0 || position <= 0) return;
+    playbackPositionRef.current = position;
+    void saveUpdate({ position, duration });
+  }, [saveUpdate]);
   const saveProgress = useCallback(() => {
     const video = videoRef.current;
     if (video) void saveAt(video.currentTime, video.duration);
@@ -211,7 +221,11 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const goEpisode = (num: number) => { router.push(`/watch/${anime.id}/${num}`); };
+  const episodes = availableEpisodes ?? [];
+  const goEpisode = (num: number) => {
+    preloadWatch(anime.id, num);
+    router.push(`/watch/${anime.id}/${num}`);
+  };
   const previous = episodes.filter((n) => n < episode).at(-1) ?? null;
   const next = episodes.find((n) => n > episode) ?? null;
   const togglePiP = async () => {
@@ -250,6 +264,7 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
   const optionalSkip = showSkip && source ? source[showSkip] : undefined;
   const community = source?.type === 'embed';
   const nativePlayer = source && !community && !videoId;
+  const saveLaunch = () => { void saveUpdate({ started: true }); };
   const playerTitle = `${anime.title} · Episode ${episode}`;
   const grouped = {
     sub: [] as { source: Source; index: number }[],
@@ -278,14 +293,14 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
     <main className={`watch-page${theater ? ' is-theater' : ''}`}>
       <div className="watch-top">
         <Link href={`/anime/${anime.id}`} aria-label={`Anime details for ${anime.title}`} className="watch-back inline-flex min-w-0 items-center gap-2"><ArrowLeft size={16} className="shrink-0" aria-hidden="true" /><span className="truncate">{anime.title}</span></Link>
-        <span className="watch-save" aria-live="polite">{saveState === 'saving' ? 'Saving progress…' : saveState === 'error' ? 'Progress could not be saved' : saveState === 'saved' ? 'Progress saved' : ''}</span>
+        <span className="watch-save" aria-live="polite">{saveState === 'saving' ? 'Saving…' : saveState === 'error' ? 'Watch history could not be saved' : saveState === 'saved' ? community ? 'Added to watch history' : 'Progress saved' : ''}</span>
       </div>
       <div className="watch-grid">
         <section className="watch-main" aria-label={playerTitle}>
           <div className="watch-player">
             <div className="video-frame">
               {videoId ? <YouTubeEpisode key={source.id} videoId={videoId} title={playerTitle} autoplay={settings?.autoplay ?? false} speed={settings?.speed ?? 1} resume={resume ?? 0} onSave={saveAt} onEnded={() => endedRef.current()} onError={failSource} />
-                : community ? <CommunityEpisode key={source.id} url={source.url} title={playerTitle} autoplay={settings?.autoplay ?? false} artwork={artwork} /> : <div ref={playerHostRef} className="artplayer-mount" />}
+                : community ? <CommunityEpisode key={source.id} url={source.url} title={playerTitle} autoplay={settings?.autoplay ?? false} artwork={artwork} onStart={saveLaunch} /> : <div ref={playerHostRef} className="artplayer-mount" />}
               {loading && artwork && <Image src={artwork} alt="" fill sizes="(max-width: 760px) 100vw, 70vw" className="object-cover" />}
               {loading && <div className="video-message video-message--loading" role="status">Loading episode…</div>}
               {error && <div className="video-message" role="status"><p>{error}</p>{videoId ? <a href={source.url} target="_blank" rel="noreferrer">Open the episode on YouTube</a> : <Link href="/settings#sources">Manage sources</Link>}</div>}
@@ -334,11 +349,18 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
                 {qualityLevels.length > 0 && <label>Quality<select value={qualityLevel} onChange={event => { const level = Number(event.target.value); setQualityLevel(level); if (hlsRef.current) hlsRef.current.currentLevel = level; }}><option value={-1}>Auto</option>{qualityLevels.map(item => <option key={item.level} value={item.level}>{item.label}</option>)}</select></label>}
               </div>}
               {videoId && <a className="watch-back underline underline-offset-4" href={source.url} target="_blank" rel="noreferrer">Watch on YouTube</a>}
-              {community && <p className="watch-save">Progress tracking is unavailable for MegaPlay.</p>}
+              {community && <div className="flex items-center gap-3">
+                <p className="watch-save">Resume timing is unavailable for MegaPlay.</p>
+                {(settings?.autoplay || saveState === 'error') && saveState !== 'saved' && (
+                  <button type="button" className="watch-save underline underline-offset-4" disabled={saveState === 'saving'} onClick={saveLaunch}>
+                    {saveState === 'error' ? 'Retry adding to watch history' : 'Add to watch history'}
+                  </button>
+                )}
+              </div>}
             </div>
           </section>}
         </section>
-        <WatchEpisodes episodes={episodes} episode={episode} loading={loading} onSelect={number => { if (number !== episode) goEpisode(number); }} />
+        <WatchEpisodes episodes={episodes} episode={episode} loading={loading && !availableEpisodes} onSelect={number => { if (number !== episode) goEpisode(number); }} />
         <WatchAnimeInfo anime={anime} />
         <WatchSidebar anime={anime} />
       </div>

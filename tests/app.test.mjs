@@ -373,6 +373,11 @@ test("watch bundle returns the episode list and resolves only the selected episo
   assert.equal(typeof watch.settings.autoNext, "boolean")
   const missing = await req("/api/store/watch?animeId=1&episode=2")
   assert.deepEqual((await missing.json()).sources, [])
+
+  const log = await readFile(upstreamLog, "utf8")
+  const reused = await (await req("/api/store/watch?animeId=1&episode=1&includeEpisodes=0")).json()
+  assert.deepEqual(reused, { sources: watch.sources, settings: watch.settings, progress: null })
+  assert.equal(await readFile(upstreamLog, "utf8"), log)
 })
 
 test("episode details refresh a stale SQLite match directly by saved series ID", async () => {
@@ -406,6 +411,46 @@ test("same-origin library writes, progress, and selective history removal", asyn
   assert.equal(saved.history[0].position, 83)
   assert.equal((await mutate("history?animeId=-1&episode=1", "DELETE")).status, 200)
   assert.equal((await (await req("/api/store/library")).json()).history.length, 0)
+})
+
+test("started progress creates an untimed history entry and replay preserves measured playback", async () => {
+  const anime = await (await req("/api/catalog/-1")).json()
+  const started = await mutate("progress", "PUT", { anime, episode: 1, started: true })
+  assert.equal(started.status, 200, await started.clone().text())
+  let library = await (await req("/api/store/library")).json()
+  assert.equal(library.history[0].position, 0)
+  assert.equal(library.history[0].duration, 0)
+  const home = await req("/")
+  assert.equal(home.status, 200)
+  assert.match(await home.text(), /Recently watched[\s\S]*Big Buck Bunny/)
+
+  assert.equal((await mutate("progress", "PUT", { anime, episode: 1, position: 83, duration: 596 })).status, 200)
+  assert.equal((await mutate("progress", "PUT", { anime, episode: 1, started: true })).status, 200)
+  library = await (await req("/api/store/library")).json()
+  assert.equal(library.history[0].position, 83)
+  assert.equal(library.history[0].duration, 596)
+  const watch = await (await req("/api/store/watch?animeId=-1&episode=1")).json()
+  assert.equal(watch.progress.position, 83)
+  assert.equal(watch.progress.duration, 596)
+})
+
+test("recent history keeps the last played episode per anime and retains the full watch log", async () => {
+  const anime = await (await req("/api/catalog/1")).json()
+  try {
+    assert.equal((await mutate("progress", "PUT", { anime, episode: 2, started: true })).status, 200)
+    await delay(10)
+    assert.equal((await mutate("progress", "PUT", { anime, episode: 1, started: true })).status, 200)
+    const recent = await (await req("/api/store/history?group=anime&limit=2")).json()
+    assert.deepEqual(recent.history.map(entry => [entry.anime.id, entry.episode]), [[1, 1], [-1, 1]])
+
+    const { history } = await (await req("/api/store/history")).json()
+    assert.deepEqual(history.filter(entry => entry.anime.id === 1).map(entry => entry.episode), [1, 2])
+    const home = await (await req("/")).text()
+    assert.match(home, /aria-label="Watch Cowboy Bebop, episode 1"/)
+    assert.doesNotMatch(home, /aria-label="Watch Cowboy Bebop, episode 2"/)
+  } finally {
+    assert.equal((await mutate("history?animeId=1", "DELETE")).status, 200)
+  }
 })
 
 test("local index exposes byte ranges through opaque media IDs", async () => {

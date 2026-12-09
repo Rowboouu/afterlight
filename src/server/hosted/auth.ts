@@ -1,10 +1,10 @@
 import "server-only"
 import { createServerClient, type CookieOptions } from "@supabase/ssr"
-import type { SupabaseClient } from "@supabase/supabase-js"
+import type { SupabaseClient, User } from "@supabase/supabase-js"
 import { cookies } from "next/headers"
 import { supabaseConfig } from "./config"
 
-export async function getHostedSession(): Promise<{ client: SupabaseClient; userId: string } | null> {
+export async function getHostedSession(): Promise<{ client: SupabaseClient; userId: string; user: User } | null> {
   const config = supabaseConfig()
   if (!config) return null
   const jar = await cookies()
@@ -17,6 +17,6 @@ export async function getHostedSession(): Promise<{ client: SupabaseClient; user
     },
   })
   const { data: { user }, error } = await client.auth.getUser()
-  return !error && user ? { client, userId: user.id } : null
+  return !error && user ? { client, userId: user.id, user } : null
 }
 

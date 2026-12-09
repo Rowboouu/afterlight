@@ -2,6 +2,7 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr"
 import { NextRequest, NextResponse } from "next/server"
 import { hostedMode, hostedOrigin, supabaseConfig } from "@/server/hosted/config"
 import { sameOriginWrite } from "@/server/local-request"
+import { profileAvatarCookie } from "@/lib/profile"
 
 export async function POST(request: NextRequest) {
   const origin = hostedOrigin(request)
@@ -23,5 +24,6 @@ export async function POST(request: NextRequest) {
   })
   await client.auth.signOut({ scope: "local" })
   response.cookies.delete("theme")
+  response.cookies.delete(profileAvatarCookie)
   return response
 }

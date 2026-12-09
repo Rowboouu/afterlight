@@ -27,6 +27,7 @@ interface CachedEpisodes { expiresAt: number; episodes: EpisodeData[] | undefine
 
 const cache = new Map<number, CachedEpisodes>()
 const pending = new Map<number, Promise<EpisodeData[] | undefined>>()
+const storedReads = new Map<number, Promise<{ persisted: AnikotoCacheRow | undefined; summaryChanged: boolean }>>()
 
 function validStoredEpisodes(value: unknown): EpisodeData[] | undefined {
   if (!Array.isArray(value)) return undefined
@@ -245,13 +246,27 @@ function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined
 
 async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<EpisodeData[] | undefined> {
   const now = Date.now()
-  const persisted = hostedMode() ? await getHostedEpisodeCache(animeId) : readAnikotoCache(animeId)
-  const summaryChanged = Boolean(persisted && (hostedMode()
-    ? await hostedSummaryChangedSince(persisted.malId, persisted.checkedAt)
-    : anikotoSummaryChangedSince(persisted.malId, persisted.checkedAt)))
   const cached = cache.get(animeId)
-  if (cached && cached.expiresAt > now && (!summaryChanged || cached.refreshFailed)) return cached.episodes
-  if (cached) cache.delete(animeId)
+  // Watch source lookups can use a fresh process-local result directly. Detail
+  // discovery opts into waitForRefresh and still checks the persisted summary
+  // marker before reusing that result.
+  if (!waitForRefresh && cached && cached.expiresAt > now) return cached.episodes
+  let read = storedReads.get(animeId)
+  if (!read) {
+    read = Promise.resolve().then(async () => {
+      const persisted = hostedMode() ? await getHostedEpisodeCache(animeId) : readAnikotoCache(animeId)
+      const summaryChanged = Boolean(persisted && (hostedMode()
+        ? await hostedSummaryChangedSince(persisted.malId, persisted.checkedAt)
+        : anikotoSummaryChangedSince(persisted.malId, persisted.checkedAt)))
+      return { persisted, summaryChanged }
+    })
+    storedReads.set(animeId, read)
+    void read.finally(() => { if (storedReads.get(animeId) === read) storedReads.delete(animeId) }).catch(() => {})
+  }
+  const { persisted, summaryChanged } = await read
+  const currentCached = cache.get(animeId)
+  if (currentCached && currentCached.expiresAt > Date.now() && (!summaryChanged || currentCached.refreshFailed)) return currentCached.episodes
+  if (currentCached) cache.delete(animeId)
 
   const age = persisted ? now - persisted.checkedAt : Infinity
   const stored = age < maxStaleMs ? storedEpisodes(persisted) : undefined

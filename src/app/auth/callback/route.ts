@@ -2,6 +2,8 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr"
 import { NextRequest, NextResponse } from "next/server"
 import { hostedMode, hostedOrigin, safeNextPath, supabaseConfig } from "@/server/hosted/config"
 import { hostedLibrary } from "@/server/hosted/library"
+import { readProfile } from "@/server/hosted/profile"
+import { profileAvatarCookie } from "@/lib/profile"
 
 export async function GET(request: NextRequest) {
   const origin = hostedOrigin(request)
@@ -25,10 +27,12 @@ export async function GET(request: NextRequest) {
   })
   const { data, error } = await supabase.auth.exchangeCodeForSession(code)
   if (error || !data.user) return NextResponse.redirect(fail)
-  const settings = await hostedLibrary({ client: supabase, userId: data.user.id }).getSettings().catch(() => undefined)
+  const settings = await hostedLibrary({ client: supabase, userId: data.user.id, user: data.user }).getSettings().catch(() => undefined)
   const theme = settings?.theme === "light" || settings?.theme === "system" ? settings.theme : "dark"
-  response.cookies.set("theme", theme, {
-    path: "/", sameSite: "lax", secure: origin.startsWith("https:"), maxAge: 31_536_000,
-  })
+  const preferencesCookie = { path: "/", sameSite: "lax" as const, secure: origin.startsWith("https:"), maxAge: 31_536_000 }
+  response.cookies.set("theme", theme, preferencesCookie)
+  const { avatarId } = readProfile(data.user.user_metadata)
+  if (avatarId) response.cookies.set(profileAvatarCookie, avatarId, { ...preferencesCookie, httpOnly: true })
+  else response.cookies.delete(profileAvatarCookie)
   return response
 }

@@ -6,11 +6,12 @@ import { useState } from 'react';
 
 const MEGAPLAY_EPISODE_URL = /^https:\/\/megaplay\.buzz\/stream\/s-2\/\d+\/(?:sub|dub)$/;
 
-export function CommunityEpisode({ url, title, autoplay, artwork }: {
+export function CommunityEpisode({ url, title, autoplay, artwork, onStart }: {
   url: string;
   title: string;
   autoplay: boolean;
   artwork?: string;
+  onStart: () => void;
 }) {
   const [started, setStarted] = useState(false);
   if (!MEGAPLAY_EPISODE_URL.test(url)) {
@@ -18,7 +19,7 @@ export function CommunityEpisode({ url, title, autoplay, artwork }: {
   }
 
   if (!autoplay && !started) return (
-    <button type="button" aria-label={`Play ${title}`} onClick={() => setStarted(true)}
+    <button type="button" aria-label={`Play ${title}`} onClick={() => { setStarted(true); onStart(); }}
       className="group absolute inset-0 grid size-full place-items-center bg-[var(--panel)] text-[var(--accent-foreground)] focus-visible:outline-offset-[-4px]">
       {artwork && <Image src={artwork} alt="" fill sizes="(max-width: 1024px) 100vw, 70vw" className="pointer-events-none object-cover opacity-70" />}
       <span className="relative grid size-14 place-items-center rounded-full bg-[var(--accent)] shadow-lg motion-safe:transition-transform motion-safe:group-hover:scale-105">

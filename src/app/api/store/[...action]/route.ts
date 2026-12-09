@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { addConfiguredSource, configuredSources, deleteHistory, getLibrary, getProgress, getSettings, putLibrary, putProgress, putSettings, removeConfiguredSource } from "@/server/library/store"
+import { addConfiguredSource, configuredSources, deleteHistory, getHistory, getLibrary, getProgress, getSettings, putLibrary, putProgress, putSettings, recordEpisodeStart, removeConfiguredSource } from "@/server/library/store"
 import { discoverEpisodes, providerHealth, resolveSources } from "@/server/providers"
 import { indexDirectory } from "@/server/providers/local"
 import { localRead, localWrite, sameOriginWrite } from "@/server/local-request"
@@ -7,6 +7,7 @@ import { hostedMode } from "@/server/hosted/config"
 import { getHostedSession } from "@/server/hosted/auth"
 import { hostedLibrary, HostedStorageError } from "@/server/hosted/library"
 import { isAnimeId } from "@/lib/anime-id"
+import { mostRecentPerAnime } from "@/lib/watch-history"
 
 export const runtime = "nodejs"
 const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } })
@@ -21,7 +22,7 @@ type Context = { params: Promise<{ action: string[] }> }
 
 async function requestStore(request: Request, write = false) {
   if (!hostedMode()) return (write ? localWrite(request) : localRead(request))
-    ? { hosted: false, store: { getLibrary, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory } }
+    ? { hosted: false, store: { getLibrary, getHistory, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory, recordEpisodeStart } }
     : { response: forbidden() }
   if (write && !sameOriginWrite(request)) return { response: error(403, "ORIGIN_REQUIRED", "Same-origin request required.") }
   const session = await getHostedSession()
@@ -58,7 +59,15 @@ export async function GET(request: NextRequest, { params }: Context) {
   const query = request.nextUrl.searchParams
   try {
     if (key === "library") return json(await store.getLibrary())
-    if (key === "history") return json({ history: (await store.getLibrary()).history })
+    if (key === "history") {
+      const limit = positive(query.get("limit"))
+      if (query.has("limit") && (!limit || limit > 100)) return invalid("A history limit from 1 to 100 is required.")
+      if (query.has("group")) {
+        if (query.get("group") !== "anime") return invalid("A supported history group is required.")
+        return json({ history: mostRecentPerAnime(await store.getHistory(), limit) })
+      }
+      return json({ history: await store.getHistory(limit) })
+    }
     if (key === "settings") return json(await store.getSettings())
     if (key === "providers") return json({ providers: providerHealth(), sources: hosted ? [] : configuredSources() })
     if (key === "watch") {
@@ -66,9 +75,14 @@ export async function GET(request: NextRequest, { params }: Context) {
       const episode = positive(query.get("episode"))
       if (id === undefined) return invalid("A valid anime ID is required.")
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")
+      const includeEpisodes = query.get("includeEpisodes") !== "0"
+      if (query.has("includeEpisodes") && !["0", "1"].includes(query.get("includeEpisodes") ?? "")) return invalid("includeEpisodes must be 0 or 1.")
       const settings = store.getSettings()
       const [[sourcesResult, episodesResult], preferences, progress] = await Promise.all([
-        Promise.allSettled([Promise.resolve(settings).then(prefs => resolveSources({ id }, episode, prefs.provider)), discoverEpisodes(id)]),
+        Promise.allSettled([
+          Promise.resolve(settings).then(prefs => resolveSources({ id }, episode, prefs.provider)),
+          includeEpisodes ? discoverEpisodes(id) : Promise.resolve([] as number[]),
+        ]),
         settings,
         store.getProgress(id, episode),
       ])
@@ -76,7 +90,7 @@ export async function GET(request: NextRequest, { params }: Context) {
       // prevent an already configured source from playing.
       const sources = sourcesResult.status === "fulfilled" ? sourcesResult.value : []
       const episodes = episodesResult.status === "fulfilled" ? episodesResult.value : []
-      return json({ sources, episodes, settings: preferences, progress })
+      return json({ sources, ...(includeEpisodes ? { episodes } : {}), settings: preferences, progress })
     }
     if (key === "episodes" || key === "sources" || key === "progress") {
       const id = animeKey(query.get("animeId"))
@@ -104,7 +118,13 @@ export async function PUT(request: NextRequest, { params }: Context) {
     if (key === "settings") return json(await store.putSettings(body))
     if (key === "providers") return json(addConfiguredSource(body))
     if (key === "library") await store.putLibrary(body.anime, body.status, body.favorite)
-    else await store.putProgress(body.anime, body.episode, body.position, body.duration)
+    else if (body.started !== undefined) {
+      if (body.started !== true || body.position !== undefined || body.duration !== undefined) return invalid("Invalid episode start.")
+      await store.recordEpisodeStart(body.anime, body.episode)
+    }
+    else {
+      await store.putProgress(body.anime, body.episode, body.position, body.duration)
+    }
     return json({ ok: true })
   } catch (cause) {
     if (cause instanceof HostedStorageError) return unavailable()
