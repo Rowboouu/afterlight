@@ -31,7 +31,14 @@ before(async () => {
   scratch = await mkdtemp(join(tmpdir(), "afterlight-test-"))
   upstreamLog = join(scratch, "upstream.log")
   await writeFile(upstreamLog, "", "utf8")
-  const env = { ...process.env, ANIME_DB_PATH: join(scratch, "test.sqlite"), AFTERLIGHT_TEST_UPSTREAM_LOG: upstreamLog, NEXT_TELEMETRY_DISABLED: "1" }
+  const env = {
+    ...process.env,
+    AFTERLIGHT_MODE: "local",
+    VERCEL: "0",
+    ANIME_DB_PATH: join(scratch, "test.sqlite"),
+    AFTERLIGHT_TEST_UPSTREAM_LOG: upstreamLog,
+    NEXT_TELEMETRY_DISABLED: "1",
+  }
   testEnv = env
   const init = spawnSync(process.execPath, ["scripts/db-init.mjs"], { env, encoding: "utf8" })
   assert.equal(init.status, 0, init.stderr)

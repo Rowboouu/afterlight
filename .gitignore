@@ -8,3 +8,5 @@ next-env.d.ts
 npm-debug.log*
 .npm-cache/
 .pnpm-store/
+.vercel/
+/supabase/.temp/

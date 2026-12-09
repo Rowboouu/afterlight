@@ -1,6 +1,6 @@
 import { Suspense } from "react"
 import { getHome, openFilm } from "@/server/catalog"
-import { getLibrary } from "@/server/library/store"
+import { getLibraryForRequest } from "@/server/hosted/library"
 import { getAnikotoRankings } from "@/server/providers/anikoto-ranking"
 import { Strip } from "@/components/catalog/catalog"
 import { Featured } from "@/components/catalog/featured"
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic"
 export default async function HomePage() {
   const rankingRequest = getAnikotoRankings().catch(() => undefined)
   const data = await getHome().catch(() => undefined)
-  const { history, entries } = getLibrary()
+  const { history, entries } = await getLibraryForRequest()
   const recent = history.slice(0, 12)
   const watchlist = entries.filter(entry => entry.status || entry.favorite).map(entry => entry.anime).slice(0, 12)
   const rankingCatalog = [...Object.values(data ?? {}).flat(), ...recent.map(entry => entry.anime), ...watchlist]

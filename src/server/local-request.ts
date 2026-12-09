@@ -5,7 +5,11 @@ export function localRead(request: Request) {
 }
 
 export function localWrite(request: Request) {
-  if (!localRead(request)) return false
+  return localRead(request) && sameOriginWrite(request)
+}
+
+export function sameOriginWrite(request: Request) {
+  if (request.headers.get("sec-fetch-site") === "cross-site") return false
   try {
     const origin = new URL(request.headers.get("origin") ?? "")
     return ["http:", "https:"].includes(origin.protocol) && origin.host.toLowerCase() === request.headers.get("host")?.toLowerCase()

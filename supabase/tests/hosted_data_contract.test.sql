@@ -1,0 +1,37 @@
+-- Run with Supabase's pgTAP harness (supabase test db).
+begin;
+select plan(22);
+
+select has_table('public', 'library_entries');
+select has_table('public', 'progress');
+select has_table('public', 'settings');
+select has_table('public', 'anikoto_summary_snapshot');
+select has_table('public', 'anikoto_verified_counts');
+select has_table('public', 'anikoto_cache');
+select has_table('public', 'anikoto_request_slots');
+select has_table('public', 'anikoto_sync_control');
+
+select ok((select relrowsecurity from pg_class where oid = 'public.library_entries'::regclass), 'library RLS enabled');
+select ok((select relrowsecurity from pg_class where oid = 'public.progress'::regclass), 'progress RLS enabled');
+select ok((select relrowsecurity from pg_class where oid = 'public.settings'::regclass), 'settings RLS enabled');
+select ok((select relrowsecurity from pg_class where oid = 'public.anikoto_cache'::regclass), 'shared cache RLS enabled');
+select ok(not has_table_privilege('authenticated', 'public.anikoto_cache', 'select'), 'authenticated cannot read shared cache directly');
+select ok(has_function_privilege('authenticated', 'public.update_library_entry(bigint,jsonb,text,boolean,boolean,bigint)', 'execute'), 'authenticated can call user library RPC');
+select ok(not has_function_privilege('anon', 'public.update_library_entry(bigint,jsonb,text,boolean,boolean,bigint)', 'execute'), 'anon cannot call user library RPC');
+select ok(has_function_privilege('service_role', 'public.take_anikoto_request_slot(bigint)', 'execute'), 'service role can reserve request slots');
+select ok(has_function_privilege('service_role', 'public.replace_anikoto_summary(jsonb,bigint)', 'execute'), 'service role can replace summary snapshot');
+select ok(not has_function_privilege('authenticated', 'public.replace_anikoto_summary(jsonb,bigint)', 'execute'), 'authenticated cannot replace summary snapshot');
+
+-- Exercise replacement, unchanged timestamp preservation, absent-row pruning,
+-- and verified-count retention; the enclosing transaction rolls all fixture data back.
+insert into public.anikoto_verified_counts(mal_id, sub_count, dub_count, checked_at)
+values (9223372036854775000, 8, 3, 10)
+on conflict (mal_id) do update set sub_count = excluded.sub_count, dub_count = excluded.dub_count, checked_at = excluded.checked_at;
+select public.replace_anikoto_summary('[{"mal_id":9223372036854775000,"sub_count":8,"dub_count":3},{"mal_id":9223372036854775001,"sub_count":2,"dub_count":1}]'::jsonb, 100);
+select is((select changed_at from public.anikoto_summary_snapshot where mal_id = 9223372036854775000), 100::bigint, 'initial snapshot timestamp recorded');
+select public.replace_anikoto_summary('[{"mal_id":9223372036854775000,"sub_count":8,"dub_count":3}]'::jsonb, 200);
+select is((select changed_at from public.anikoto_summary_snapshot where mal_id = 9223372036854775000), 100::bigint, 'unchanged row keeps its prior changed_at');
+select ok(not exists (select 1 from public.anikoto_summary_snapshot where mal_id = 9223372036854775001), 'rows absent from replacement are removed');
+select is((select checked_at from public.anikoto_verified_counts where mal_id = 9223372036854775000), 10::bigint, 'replacement leaves verified counts intact');
+select * from finish();
+rollback;

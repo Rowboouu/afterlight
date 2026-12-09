@@ -2,6 +2,7 @@ import { createReadStream, statSync } from "node:fs"
 import { Readable } from "node:stream"
 import { getMediaPath } from "@/server/providers/local"
 import { localRead } from "@/server/local-request"
+import { hostedMode } from "@/server/hosted/config"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -17,7 +18,7 @@ function bounds(value: string, size: number) {
 }
 
 async function serve(request: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!localRead(request)) return new Response("Forbidden", { status: 403 })
+  if (hostedMode() || !localRead(request)) return new Response("Forbidden", { status: 403 })
   const media = getMediaPath((await params).id)
   if (!media) return new Response("Not found", { status: 404 })
   let size: number

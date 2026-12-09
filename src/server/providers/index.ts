@@ -6,23 +6,24 @@ import { openProvider } from './open.ts';
 import { officialProvider } from './official.ts';
 import { commonsProvider } from './commons.ts';
 import { getSettings } from '../library/store.ts';
+import { hostedMode } from '../hosted/config';
 
 export const providers: VideoProvider[] = [localProvider, officialProvider, remoteProvider, openProvider, commonsProvider]
 const maxSources = 5
+const enabledProviders = () => hostedMode() ? providers.filter(provider => provider !== localProvider) : providers
 
 export function providerHealth() {
-  return providers.map(provider => ({ id: provider.id, label: provider.label, healthy: provider.healthy() }))
+  return enabledProviders().map(provider => ({ id: provider.id, label: provider.label, healthy: provider.healthy() }))
 }
 
 export async function discoverEpisodes(animeId: number, options?: { waitForRefresh?: boolean }) {
   const anime = { id: animeId }
-  const results = await Promise.allSettled(providers.map(async provider => provider.episodes(anime, options)))
+  const results = await Promise.allSettled(enabledProviders().map(async provider => provider.episodes(anime, options)))
   return [...new Set(results.flatMap(result => result.status === "fulfilled" ? result.value : []))].sort((a, b) => a - b)
 }
 
-export async function resolveSources(anime: Pick<Item, "id">, episode: number): Promise<Source[]> {
-  const preference = getSettings().provider
-  const matched = providers.filter(provider => provider.match(anime))
+export async function resolveSources(anime: Pick<Item, "id">, episode: number, preference = hostedMode() ? "remote" : getSettings().provider): Promise<Source[]> {
+  const matched = enabledProviders().filter(provider => provider.match(anime))
     .sort((left, right) => Number(right.id === preference) - Number(left.id === preference))
   const results = await Promise.allSettled(matched.map(provider => provider.resolve(anime, episode)))
   const lists = results.flatMap(result => result.status === "fulfilled" && result.value.length ? [result.value] : [])

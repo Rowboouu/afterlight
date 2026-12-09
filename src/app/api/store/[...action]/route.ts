@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from "next/server"
 import { addConfiguredSource, configuredSources, deleteHistory, getLibrary, getProgress, getSettings, putLibrary, putProgress, putSettings, removeConfiguredSource } from "@/server/library/store"
 import { discoverEpisodes, providerHealth, resolveSources } from "@/server/providers"
 import { indexDirectory } from "@/server/providers/local"
-import { localRead, localWrite } from "@/server/local-request"
+import { localRead, localWrite, sameOriginWrite } from "@/server/local-request"
+import { hostedMode } from "@/server/hosted/config"
+import { getHostedSession } from "@/server/hosted/auth"
+import { hostedLibrary, HostedStorageError } from "@/server/hosted/library"
 import { isAnimeId } from "@/lib/anime-id"
 
 export const runtime = "nodejs"
@@ -11,9 +14,20 @@ const error = (status: number, code: string, message: string) => json({ code, er
 const forbidden = () => error(403, "LOCAL_ONLY", "Same-origin loopback request required.")
 const notFound = () => error(404, "NOT_FOUND", "Endpoint not found.")
 const invalid = (message: string) => error(400, "INVALID_REQUEST", message)
+const unavailable = () => error(500, "STORAGE_UNAVAILABLE", "The database is unavailable.")
 const positive = (value: string | null) => value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : undefined
 const animeKey = (value: string | null) => value && /^-?[1-9]\d*$/.test(value) && isAnimeId(Number(value)) ? Number(value) : undefined
 type Context = { params: Promise<{ action: string[] }> }
+
+async function requestStore(request: Request, write = false) {
+  if (!hostedMode()) return (write ? localWrite(request) : localRead(request))
+    ? { hosted: false, store: { getLibrary, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory } }
+    : { response: forbidden() }
+  if (write && !sameOriginWrite(request)) return { response: error(403, "ORIGIN_REQUIRED", "Same-origin request required.") }
+  const session = await getHostedSession()
+  return session ? { hosted: true, store: hostedLibrary(session) }
+    : { response: error(401, "AUTH_REQUIRED", "Sign in to continue.") }
+}
 
 async function readJson(request: Request) {
   if (!/^application\/json(?:;|$)/i.test(request.headers.get("content-type") ?? "")) throw new Error("Send a JSON request.")
@@ -38,28 +52,31 @@ async function readJson(request: Request) {
 }
 
 export async function GET(request: NextRequest, { params }: Context) {
-  if (!localRead(request)) return forbidden()
+  const { response, store, hosted } = await requestStore(request)
+  if (response) return response
   const key = (await params).action.join("/")
   const query = request.nextUrl.searchParams
   try {
-    if (key === "library") return json(getLibrary())
-    if (key === "history") return json({ history: getLibrary().history })
-    if (key === "settings") return json(getSettings())
-    if (key === "providers") return json({ providers: providerHealth(), sources: configuredSources() })
+    if (key === "library") return json(await store.getLibrary())
+    if (key === "history") return json({ history: (await store.getLibrary()).history })
+    if (key === "settings") return json(await store.getSettings())
+    if (key === "providers") return json({ providers: providerHealth(), sources: hosted ? [] : configuredSources() })
     if (key === "watch") {
       const id = animeKey(query.get("animeId"))
       const episode = positive(query.get("episode"))
       if (id === undefined) return invalid("A valid anime ID is required.")
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")
-      const [sourcesResult, episodesResult] = await Promise.allSettled([
-        resolveSources({ id }, episode),
-        discoverEpisodes(id),
+      const settings = store.getSettings()
+      const [[sourcesResult, episodesResult], preferences, progress] = await Promise.all([
+        Promise.allSettled([Promise.resolve(settings).then(prefs => resolveSources({ id }, episode, prefs.provider)), discoverEpisodes(id)]),
+        settings,
+        store.getProgress(id, episode),
       ])
       // Availability discovery is supplementary; a provider outage should not
       // prevent an already configured source from playing.
       const sources = sourcesResult.status === "fulfilled" ? sourcesResult.value : []
       const episodes = episodesResult.status === "fulfilled" ? episodesResult.value : []
-      return json({ sources, episodes, settings: getSettings(), progress: getProgress(id, episode) })
+      return json({ sources, episodes, settings: preferences, progress })
     }
     if (key === "episodes" || key === "sources" || key === "progress") {
       const id = animeKey(query.get("animeId"))
@@ -67,33 +84,37 @@ export async function GET(request: NextRequest, { params }: Context) {
       if (key === "episodes") return json({ episodes: await discoverEpisodes(id) })
       const episode = positive(query.get("episode"))
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")
-      if (key === "progress") return json({ progress: getProgress(id, episode) })
-      return json({ sources: await resolveSources({ id }, episode) })
+      if (key === "progress") return json({ progress: await store.getProgress(id, episode) })
+      return json({ sources: await resolveSources({ id }, episode, (await store.getSettings()).provider) })
     }
     return notFound()
   } catch {
-    return error(500, "STORAGE_UNAVAILABLE", "The local database could not be read.")
+    return unavailable()
   }
 }
 
 export async function PUT(request: NextRequest, { params }: Context) {
-  if (!localWrite(request)) return forbidden()
+  const { response, store, hosted } = await requestStore(request, true)
+  if (response) return response
   try {
     const key = (await params).action.join("/")
     if (!["library", "progress", "settings", "providers"].includes(key)) return notFound()
+    if (hosted && key === "providers") return forbidden()
     const body = await readJson(request)
-    if (key === "settings") return json(putSettings(body))
+    if (key === "settings") return json(await store.putSettings(body))
     if (key === "providers") return json(addConfiguredSource(body))
-    if (key === "library") putLibrary(body.anime, body.status, body.favorite)
-    else putProgress(body.anime, body.episode, body.position, body.duration)
+    if (key === "library") await store.putLibrary(body.anime, body.status, body.favorite)
+    else await store.putProgress(body.anime, body.episode, body.position, body.duration)
     return json({ ok: true })
   } catch (cause) {
+    if (cause instanceof HostedStorageError) return unavailable()
     return invalid(cause instanceof Error ? cause.message : "The change could not be saved.")
   }
 }
 
 export async function DELETE(request: NextRequest, { params }: Context) {
-  if (!localWrite(request)) return forbidden()
+  const { response, store, hosted } = await requestStore(request, true)
+  if (response) return response
   const key = (await params).action.join("/")
   const query = request.nextUrl.searchParams
   try {
@@ -101,10 +122,11 @@ export async function DELETE(request: NextRequest, { params }: Context) {
       const id = animeKey(query.get("animeId"))
       const episode = positive(query.get("episode"))
       if (query.has("animeId") && id === undefined || query.has("episode") && (id === undefined || !episode)) return invalid("Invalid history key.")
-      deleteHistory(id, episode)
+      await store.deleteHistory(id, episode)
       return json({ ok: true })
     }
     if (key === "providers") {
+      if (hosted) return forbidden()
       const id = query.get("id")
       if (!id || !/^[a-f0-9-]{36}$/i.test(id)) return invalid("A valid source ID is required.")
       removeConfiguredSource(id)
@@ -117,7 +139,7 @@ export async function DELETE(request: NextRequest, { params }: Context) {
 }
 
 export async function POST(request: NextRequest, { params }: Context) {
-  if (!localWrite(request)) return forbidden()
+  if (hostedMode() || !localWrite(request)) return forbidden()
   if ((await params).action.join("/") !== "index") return notFound()
   try {
     const body = await readJson(request)

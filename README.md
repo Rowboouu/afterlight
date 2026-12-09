@@ -1,6 +1,6 @@
 # Afterlight
 
-Afterlight is a local anime catalog and video library. AniList supplies catalog metadata, with Jikan as a fallback. Your library, watch history, player preferences, and media mappings live in SQLite on your PC. The app binds to `127.0.0.1` and requires no account, API key, or paid service.
+Afterlight is an anime catalog and video library. AniList supplies catalog metadata, with Jikan as a fallback. The local app binds to `127.0.0.1` and uses SQLite for your library, history, preferences, and media mappings. Hosted mode uses Supabase for invite-only accounts and shared episode counts.
 
 ## Install on Windows
 
@@ -23,6 +23,24 @@ pnpm.cmd start
 
 The database defaults to `data/anime.sqlite`. To set a different location, copy `.env.example` to `.env.local` and uncomment and edit `ANIME_DB_PATH`. Keep a backup of the database with the app stopped. Use `pnpm.cmd run dev --port 3001` or `pnpm.cmd start --port 3001` if port 3000 is occupied.
 
+## Hosted preview on Vercel
+
+1. Create a Supabase project. From the repository root, use the pinned CLI to apply the migrations and record their history. The migration policies make each account's library, progress, and preferences private.
+
+   ```powershell
+   pnpm.cmd supabase login
+   pnpm.cmd supabase link --project-ref YOUR_PROJECT_REF
+   pnpm.cmd supabase migration list --remote
+   pnpm.cmd supabase db push --remote --dry-run
+   pnpm.cmd supabase db push --remote
+   ```
+
+2. Import the repository into a personal Vercel project using the Next.js preset and Node.js 24. Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and the server-only `SUPABASE_SECRET_KEY` for the environment you deploy. Vercel automatically selects hosted mode. To test hosted mode on a PC, set `AFTERLIGHT_MODE=hosted` and the same Supabase variables in `.env.local`.
+3. In Supabase Authentication, keep email sign-in enabled, disable public sign-ups, and add the invited email addresses as confirmed users under **Users**. Use the **Magic Link** template with `{{ .ConfirmationURL }}`. Set **Site URL** to the deployed origin and add its `/auth/callback` URL to **Redirect URLs**. Add the local callback URL if you're testing on a PC. Open the link in the same browser that requested it. Supabase's default mail service only delivers to project team addresses, so configure custom SMTP before inviting friends. [Passwordless sign-in](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
+4. With the Supabase variables set locally, run `pnpm.cmd run publish:anikoto` to copy the latest SQLite episode-count snapshot to Supabase. If there is no snapshot yet, run `pnpm.cmd run sync:anikoto` first. The publish command sends MAL IDs and Sub/Dub counts.
+
+The hosted preview starts with empty personal libraries and uses the built-in web providers. Local media folders and manually configured sources are available in local mode. The daily Windows task continues to update SQLite. Run the publish command to refresh the hosted snapshot during the preview. The full upstream refresh can exceed a Vercel Hobby function's runtime, so it needs a resumable job before moving to a Vercel schedule. [Vercel function limits](https://vercel.com/docs/functions/limitations)
+
 ## Add something to watch
 
 - **Open film.** Use the **Open film** link in the footer to try *Big Buck Bunny*. The film, poster, and still are © 2008 Blender Foundation / www.bigbuckbunny.org. [Project and CC BY 3.0 license](https://peach.blender.org/about/), [poster](https://commons.wikimedia.org/wiki/File:Big_buck_bunny_poster_big.jpg), [still](https://commons.wikimedia.org/wiki/File:BBB-Bunny.png).
@@ -43,6 +61,7 @@ The catalog can describe a series even when there is no playable episode in your
 | `src/server/catalog.ts` | AniList and Jikan adapters and the open film metadata |
 | `src/server/catalog-request.ts` | Upstream throttling, timeouts, retry, and in-memory cache |
 | `src/server/library`, `drizzle` | Drizzle schema, SQLite persistence, and migrations |
+| `src/server/hosted`, `supabase/migrations` | Hosted authentication, Postgres persistence, and migrations |
 | `src/server/providers` | Normalized provider interface, source selection, and local index |
 | `src/lib/contracts.ts` | Shared, serializable frontend and backend contracts |
 
@@ -75,7 +94,7 @@ The built-in remote provider passes authorized URLs directly to the browser. The
 - `GET` and `PUT /api/store/settings`, `GET`, `PUT`, and `DELETE /api/store/providers`
 - `POST /api/store/index`, `GET /api/media/{opaqueId}`
 
-Writes require a same-origin loopback request. Send JSON for requests with a body.
+Writes require a same-origin request. Local mode checks loopback, and hosted mode requires an authenticated account. Send JSON for requests with a body.
 
 ## Checks
 

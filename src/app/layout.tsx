@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { cookies } from "next/headers"
 import { Navigation } from "@/components/navigation"
+import { hostedMode } from "@/server/hosted/config"
 import "./globals.css"
 
 export const metadata: Metadata = {
@@ -15,7 +16,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   return (
     <html lang="en" data-theme={theme === "light" || theme === "system" ? theme : "dark"}>
       <body>
-        <Navigation />
+        <Navigation hosted={hostedMode()} />
         {children}
         <footer className="site-footer">
           <Link className="brand" href="/">Afterlight</Link>

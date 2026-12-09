@@ -28,7 +28,7 @@ function image(value: unknown) {
   }
 }
 
-function animeSnapshot(anime: Item): Item {
+export function animeSnapshot(anime: Item): Item {
   const title = shortText(anime?.title, 500)
   if (!title?.trim() || !isAnimeId(anime.id) || !Array.isArray(anime.genres)) throw new Error("Invalid anime.")
   const labels = (values: unknown) => Array.isArray(values) ? values.slice(0, 30).filter(value => shortText(value, 160) !== undefined) as string[] : []
@@ -51,9 +51,13 @@ export function getLibrary(): { entries: LibraryEntry[]; history: Progress[] } {
   }
 }
 
+export function validateLibraryChange(status?: LibraryStatus | null, favorite?: boolean) {
+  if (status != null && !statuses.has(status) || favorite !== undefined && typeof favorite !== "boolean") throw new Error("Invalid library entry.")
+}
+
 export function putLibrary(item: Item, status?: LibraryStatus | null, favorite?: boolean) {
   const anime = animeSnapshot(item)
-  if (status != null && !statuses.has(status) || favorite !== undefined && typeof favorite !== "boolean") throw new Error("Invalid library entry.")
+  validateLibraryChange(status, favorite)
   const key = eq(libraryEntries.animeId, anime.id)
   const previous = db.select().from(libraryEntries).where(key).get()
   const values = {
@@ -66,9 +70,13 @@ export function putLibrary(item: Item, status?: LibraryStatus | null, favorite?:
   else db.insert(libraryEntries).values({ animeId: anime.id, ...values }).onConflictDoUpdate({ target: libraryEntries.animeId, set: values }).run()
 }
 
+export function validateProgress(episode: number, position: number, duration: number) {
+  if (!validEpisode(episode) || !Number.isFinite(position) || !Number.isFinite(duration) || position < 0 || duration <= 0 || duration > 604800) throw new Error("Invalid playback progress.")
+}
+
 export function putProgress(item: Item, episode: number, position: number, duration: number) {
   const anime = animeSnapshot(item)
-  if (!validEpisode(episode) || !Number.isFinite(position) || !Number.isFinite(duration) || position < 0 || duration <= 0 || duration > 604800) throw new Error("Invalid playback progress.")
+  validateProgress(episode, position, duration)
   const values = { animeJson: JSON.stringify(anime), position: Math.min(position, duration), duration, updatedAt: Date.now() }
   db.insert(progress).values({ animeId: anime.id, episode, ...values }).onConflictDoUpdate({ target: [progress.animeId, progress.episode], set: values }).run()
 }
@@ -88,7 +96,7 @@ export function getSettings(): Settings {
   return row ? { ...defaultSettings, ...JSON.parse(row.valueJson) } : { ...defaultSettings }
 }
 
-export function putSettings(input: Settings): Settings {
+export function validateSettings(input: Settings): Settings {
   const { quality, speed, subtitle, autoplay, autoNext, provider, directory, theme, autoSkip } = input
   if (!shortText(quality, 30) || typeof speed !== "number" || !Number.isFinite(speed) || speed < .25 || speed > 4 ||
     shortText(subtitle, 35) === undefined || shortText(provider, 50) === undefined ||
@@ -96,7 +104,11 @@ export function putSettings(input: Settings): Settings {
     !["dark", "light", "system"].includes(theme) || ![autoplay, autoNext, autoSkip].every(value => typeof value === "boolean")) {
     throw new Error("Invalid preferences. Use an absolute path for a local directory.")
   }
-  const saved: Settings = { quality, speed, subtitle, autoplay, autoNext, provider, directory, theme, autoSkip }
+  return { quality, speed, subtitle, autoplay, autoNext, provider, directory, theme, autoSkip }
+}
+
+export function putSettings(input: Settings): Settings {
+  const saved = validateSettings(input)
   const valueJson = JSON.stringify(saved)
   db.insert(settings).values({ id: 1, valueJson }).onConflictDoUpdate({ target: settings.id, set: { valueJson } }).run()
   return saved

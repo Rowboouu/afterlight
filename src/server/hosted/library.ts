@@ -1,0 +1,91 @@
+import "server-only"
+import type { Item, LibraryEntry, LibraryStatus, Progress, Settings } from "@/lib/contracts"
+import * as local from "@/server/library/store"
+import { getHostedSession } from "./auth"
+import { hostedMode } from "./config"
+
+type Session = NonNullable<Awaited<ReturnType<typeof getHostedSession>>>
+type ProgressRow = { anime_json: Item; episode: number; position: number; duration: number; updated_at: number }
+type EntryRow = { anime_json: Item; status: LibraryStatus | null; favorite: boolean; updated_at: number }
+const progressFields = "anime_json,episode,position,duration,updated_at"
+
+export class HostedStorageError extends Error {
+  constructor() { super("Hosted storage is unavailable.") }
+}
+
+function checked<T>({ data, error }: { data: T; error: unknown }): T {
+  if (error) throw new HostedStorageError()
+  return data
+}
+
+function toProgress(row: ProgressRow): Progress {
+  return { anime: row.anime_json, episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updated_at }
+}
+
+export function hostedLibrary({ client, userId }: Session) {
+  return {
+    async getLibrary(): Promise<{ entries: LibraryEntry[]; history: Progress[] }> {
+      const pageSize = 500
+      const fetchPages = async <T,>(read: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>) => {
+        const rows: T[] = []
+        for (let from = 0; ; from += pageSize) {
+          const page = checked(await read(from, from + pageSize - 1)) ?? []
+          rows.push(...page)
+          if (page.length < pageSize) return rows
+        }
+      }
+      const [entries, history] = await Promise.all([
+        fetchPages<EntryRow>((from, to) => client.from("library_entries").select("anime_json,status,favorite,updated_at")
+          .eq("user_id", userId).order("updated_at", { ascending: false }).order("anime_id").range(from, to)),
+        fetchPages<ProgressRow>((from, to) => client.from("progress").select(progressFields)
+          .eq("user_id", userId).order("updated_at", { ascending: false }).order("anime_id").order("episode").range(from, to)),
+      ])
+      return {
+        entries: entries.map(row => ({ anime: row.anime_json, status: row.status ?? undefined, favorite: row.favorite, updatedAt: row.updated_at })),
+        history: history.map(toProgress),
+      }
+    },
+    async putLibrary(item: Item, status?: LibraryStatus | null, favorite?: boolean) {
+      const anime = local.animeSnapshot(item)
+      local.validateLibraryChange(status, favorite)
+      checked(await client.rpc("update_library_entry", {
+        p_anime_id: anime.id, p_anime: anime, p_status: status ?? null, p_set_status: status !== undefined,
+        p_favorite: favorite ?? null, p_updated_at: Date.now(),
+      }))
+    },
+    async getProgress(animeId: number, episode: number) {
+      const row = checked(await client.from("progress").select(progressFields).eq("user_id", userId)
+        .eq("anime_id", animeId).eq("episode", episode).maybeSingle())
+      return row ? toProgress(row) : null
+    },
+    async putProgress(item: Item, episode: number, position: number, duration: number) {
+      const anime = local.animeSnapshot(item)
+      local.validateProgress(episode, position, duration)
+      checked(await client.from("progress").upsert({
+        user_id: userId, anime_id: anime.id, anime_json: anime, episode,
+        position: Math.min(position, duration), duration, updated_at: Date.now(),
+      }, { onConflict: "user_id,anime_id,episode" }))
+    },
+    async deleteHistory(animeId?: number, episode?: number) {
+      let query = client.from("progress").delete().eq("user_id", userId)
+      if (animeId !== undefined) query = query.eq("anime_id", animeId)
+      if (episode !== undefined) query = query.eq("episode", episode)
+      checked(await query)
+    },
+    async getSettings(): Promise<Settings> {
+      const row = checked(await client.from("settings").select("value_json").eq("user_id", userId).maybeSingle())
+      return { ...local.defaultSettings, provider: "remote", ...row?.value_json, directory: "" }
+    },
+    async putSettings(input: Settings) {
+      const saved = local.validateSettings({ ...input, directory: "" })
+      checked(await client.from("settings").upsert({ user_id: userId, value_json: saved }))
+      return saved
+    },
+  }
+}
+
+export async function getLibraryForRequest() {
+  if (!hostedMode()) return local.getLibrary()
+  const session = await getHostedSession()
+  return session ? hostedLibrary(session).getLibrary() : { entries: [], history: [] }
+}

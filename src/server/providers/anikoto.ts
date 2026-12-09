@@ -1,7 +1,10 @@
 import type { EpisodeAudioCounts, Source } from '@/lib/contracts'
+import { after } from 'next/server'
 import { getAnimeIdentity } from '../catalog'
 import { anikotoSummaryChangedSince, takeAnikotoRequestSlot, writeVerifiedAnikotoCounts } from '../library/anikoto-availability'
 import { readAnikotoCache, sqlite, writeAnikotoCache, type AnikotoCacheRow } from '../library/db'
+import { hostedMode } from '../hosted/config'
+import { getHostedEpisodeCache, hostedSummaryChangedSince, saveHostedAnikotoCheck, takeHostedAnikotoRequestSlot } from '../hosted/anikoto'
 
 const searchUrl = 'https://anikototvapi.vercel.app/api/search?keyword='
 const apiBase = 'https://anikotoapi.site/series/'
@@ -106,7 +109,7 @@ function titleScore(candidate: SeriesCandidate, titles: string[]) {
 async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> {
   signal.throwIfAborted()
   const isSeries = url.startsWith(apiBase)
-  if (isSeries && (Date.now() < seriesRetryAt || !takeAnikotoRequestSlot())) {
+  if (isSeries && (Date.now() < seriesRetryAt || !(hostedMode() ? await takeHostedAnikotoRequestSlot() : takeAnikotoRequestSlot()))) {
     throw new Error('Anikoto episode lookup is rate-limited')
   }
   const response = await fetch(url, {
@@ -194,8 +197,13 @@ async function discoverEpisodes(animeId: number, signal: AbortSignal): Promise<{
   return undefined
 }
 
-function saveVerifiedEpisodes(animeId: number, malId: number, seriesId: string, episodes: EpisodeData[]) {
+async function saveVerifiedEpisodes(animeId: number, malId: number, seriesId: string, episodes: EpisodeData[]) {
   const checkedAt = Date.now()
+  if (hostedMode()) {
+    await saveHostedAnikotoCheck(animeId, malId, seriesId, episodes, countEpisodeAudio(episodes), checkedAt)
+    boundedCacheSet(animeId, { episodes, expiresAt: checkedAt + cacheTtlMs })
+    return
+  }
   sqlite.exec('BEGIN IMMEDIATE')
   try {
     writeAnikotoCache(animeId, malId, seriesId, episodes, checkedAt)
@@ -217,13 +225,13 @@ function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined
       if (persisted && /^[1-9]\d{0,11}$/.test(persisted.seriesId)) {
         const episodes = parseVerifiedEpisodes(await fetchJson(`${apiBase}${persisted.seriesId}`, deadline), persisted.malId)
         if (episodes !== undefined) {
-          saveVerifiedEpisodes(animeId, persisted.malId, persisted.seriesId, episodes)
+          await saveVerifiedEpisodes(animeId, persisted.malId, persisted.seriesId, episodes)
           return episodes
         }
       }
       const result = await discoverEpisodes(animeId, deadline)
       if (result) {
-        saveVerifiedEpisodes(animeId, result.malId, result.seriesId, result.episodes)
+        await saveVerifiedEpisodes(animeId, result.malId, result.seriesId, result.episodes)
         return result.episodes
       }
     } catch { /* Reuse the last confirmed episodes while the provider recovers. */ }
@@ -237,8 +245,10 @@ function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined
 
 async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<EpisodeData[] | undefined> {
   const now = Date.now()
-  const persisted = readAnikotoCache(animeId)
-  const summaryChanged = Boolean(persisted && anikotoSummaryChangedSince(persisted.malId, persisted.checkedAt))
+  const persisted = hostedMode() ? await getHostedEpisodeCache(animeId) : readAnikotoCache(animeId)
+  const summaryChanged = Boolean(persisted && (hostedMode()
+    ? await hostedSummaryChangedSince(persisted.malId, persisted.checkedAt)
+    : anikotoSummaryChangedSince(persisted.malId, persisted.checkedAt)))
   const cached = cache.get(animeId)
   if (cached && cached.expiresAt > now && (!summaryChanged || cached.refreshFailed)) return cached.episodes
   if (cached) cache.delete(animeId)
@@ -246,12 +256,14 @@ async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<Ep
   const age = persisted ? now - persisted.checkedAt : Infinity
   const stored = age < maxStaleMs ? storedEpisodes(persisted) : undefined
   if (persisted && stored && age < cacheTtlMs && !summaryChanged) {
-    writeVerifiedAnikotoCounts(persisted.malId, countEpisodeAudio(stored), persisted.checkedAt)
+    if (!hostedMode()) writeVerifiedAnikotoCounts(persisted.malId, countEpisodeAudio(stored), persisted.checkedAt)
     boundedCacheSet(animeId, { episodes: stored, expiresAt: persisted.checkedAt + cacheTtlMs })
     return stored
   }
   const refresh = refreshEpisodes(animeId, persisted, stored)
-  return waitForRefresh ? refresh : stored ?? refresh
+  if (waitForRefresh || !stored) return refresh
+  if (hostedMode()) after(async () => { await refresh })
+  return stored
 }
 
 export function canLookupAnikoto(animeId: number): boolean {
