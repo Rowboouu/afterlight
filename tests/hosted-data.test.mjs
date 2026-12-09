@@ -12,6 +12,8 @@ before(async () => {
     create role anon;
     create role authenticated;
     create role service_role bypassrls;
+    create schema storage;
+    create table storage.buckets (id text primary key, name text not null, public boolean not null, file_size_limit bigint, allowed_mime_types text[]);
     create schema auth;
     create table auth.users (id uuid primary key, email text not null, raw_user_meta_data jsonb not null default '{}'::jsonb);
     create function auth.uid() returns uuid language sql stable
@@ -29,9 +31,18 @@ before(async () => {
       ('00000000-0000-0000-0000-000000000009', 'ivan@example.test', '{"afterlight_profile":{"displayName":"Reserved_1"}}'),
       ('00000000-0000-0000-0000-000000000010', 'judy@example.test', '{"afterlight_profile":{"displayName":12345}}');
   `)
-  for (const migration of ["202612090001_hosted_user_data.sql", "202612090002_replace_anikoto_summary.sql", "202612090003_hosted_anikoto_cron.sql", "202612090004_account_usernames.sql", "202612090006_auth_request_limits.sql"]) {
+  for (const migration of ["202612090001_hosted_user_data.sql", "202612090002_replace_anikoto_summary.sql", "202612090003_hosted_anikoto_cron.sql", "202612090004_account_usernames.sql", "202612090006_auth_request_limits.sql", "202612090007_episode_previews.sql"]) {
     await db.exec(await readFile(new URL(`../supabase/migrations/${migration}`, import.meta.url), "utf8"))
   }
+  assert.equal((await db.query("select count(*)::int as n from storage.buckets where id = 'episode-previews'")).rows[0].n, 0)
+  // Model a database where the original Storage-backed migration was applied.
+  await db.exec(`
+    alter table public.episode_preview_cache add column image_slot smallint unique;
+    insert into public.episode_preview_cache(mal_id, previews, image_slot)
+      values (900001, '{"1":{"url":"https://img.test/a.webp","stored":true,"title":"A"}}', 1);
+    insert into storage.buckets values ('episode-previews', 'episode-previews', true, 32768, array['image/webp']);
+  `)
+  await db.exec(await readFile(new URL("../supabase/migrations/202612090008_episode_preview_catalog.sql", import.meta.url), "utf8"))
   await db.exec("insert into public.account_usernames values ('00000000-0000-0000-0000-000000000007', 'already_set'), ('00000000-0000-0000-0000-000000000009', 'reserved_1')")
 })
 
@@ -201,6 +212,45 @@ test("cloud cron lease is service-only, fences expired owners, and publishes onc
     await db.exec("select public.replace_anikoto_summary('[{\"mal_id\":30,\"sub_count\":2,\"dub_count\":0}]', 1700086400010)")
     assert.equal((await db.query("select public.finish_anikoto_cron_sync('tomorrow', '[{\"mal_id\":40,\"sub_count\":1,\"dub_count\":0}]', 1700086400020) as ok")).rows[0].ok, false)
     assert.deepEqual((await db.query("select mal_id from anikoto_summary_snapshot")).rows, [{ mal_id: 30 }])
+  } finally {
+    await db.exec("reset role")
+  }
+})
+
+test("episode previews are service-only, seed a durable catalog, and claim bounded due work", async () => {
+  assert.deepEqual((await db.query("select has_table_privilege('anon', 'public.episode_preview_cache', 'select') as anon_read, has_table_privilege('authenticated', 'public.episode_preview_cache', 'select,insert,update,delete') as user_access, has_table_privilege('service_role', 'public.episode_preview_cache', 'select,insert,update,delete') as service_access, has_function_privilege('service_role', 'public.queue_episode_preview(bigint)', 'execute') as queue_access, has_function_privilege('authenticated', 'public.claim_episode_preview_batch()', 'execute') as user_claim")).rows[0], {
+    anon_read: false, user_access: false, service_access: true, queue_access: true, user_claim: false,
+  })
+  assert.equal((await db.query("select count(*)::int as n from storage.buckets where id = 'episode-previews'")).rows[0].n, 1)
+  assert.deepEqual((await db.query("select previews from public.episode_preview_cache where mal_id = 900001")).rows[0].previews,
+    { "1": { url: "https://img.test/a.webp", title: "A" } })
+  assert.equal((await db.query("select count(*)::int as n from information_schema.columns where table_schema = 'public' and table_name = 'episode_preview_cache' and column_name = 'image_slot'")).rows[0].n, 0)
+  await db.exec("set role service_role")
+  try {
+    await assert.rejects(db.query("select public.queue_episode_preview(0)"), { code: "22023" })
+    await db.query("select public.queue_episode_preview(101), public.queue_episode_preview(102)")
+    await db.query("insert into public.anikoto_cache values (101, 103, 'x', '[]', 1, (extract(epoch from now()) * 1000)::bigint), (102, 104, 'y', '[]', 1, (extract(epoch from now()) * 1000)::bigint)")
+    const first = await db.query("select * from public.claim_episode_preview_batch() order by mal_id")
+    assert.equal(first.rows.length, 4)
+    assert.deepEqual(first.rows.map(row => row.mal_id), [30, 101, 102, 900001])
+    assert.ok(first.rows.every(row => row.claimed_until instanceof Date))
+    const second = await db.query("select * from public.claim_episode_preview_batch()")
+    assert.deepEqual(second.rows, [])
+    await db.query("update public.episode_preview_cache set previews = '{\"1\":\"https://img.test/a.webp\"}', checked_at = now(), claimed_until = null where mal_id = 101")
+    assert.deepEqual((await db.query("select previews from public.episode_preview_cache where mal_id = 101")).rows[0], {
+      previews: { "1": "https://img.test/a.webp" },
+    })
+    await db.query("select public.queue_episode_preview(101)")
+    assert.equal((await db.query("select count(*)::int as n from public.episode_preview_cache where mal_id = 101")).rows[0].n, 1)
+    await db.query("select public.queue_episode_preview(105)")
+    const metadataOnly = await db.query("select * from public.claim_episode_preview_batch()")
+    assert.equal(metadataOnly.rows.length, 1)
+    assert.equal(metadataOnly.rows[0].mal_id, 105)
+    assert.ok(metadataOnly.rows[0].claimed_until instanceof Date)
+    await db.query("insert into public.episode_preview_cache(mal_id) select 2000 + slot from generate_series(1, 251) slot")
+    const bounded = await db.query("select * from public.claim_episode_preview_batch()")
+    assert.equal(bounded.rows.length, 250)
+    assert.equal(new Set(bounded.rows.map(row => row.claimed_until.getTime())).size, 1)
   } finally {
     await db.exec("reset role")
   }

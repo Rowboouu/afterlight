@@ -24,9 +24,9 @@ export function rememberWatchEpisodes(animeId: number, episodes: number[]) {
   }
 }
 
-async function fetchWatch(animeId: number, episode: number, signal: AbortSignal): Promise<WatchData> {
+async function fetchWatch(animeId: number, episode: number, signal: AbortSignal, episodes?: number[]): Promise<WatchData> {
   const cached = readWatchEpisodes(animeId)
-  const known = cached?.includes(episode) ? cached : undefined
+  const known = episodes ?? (cached?.includes(episode) ? cached : undefined)
   const query = new URLSearchParams({ animeId: String(animeId), episode: String(episode) })
   if (known) query.set("includeEpisodes", "0")
   const response = await fetch(`/api/store/watch?${query}`, { signal })
@@ -36,20 +36,20 @@ async function fetchWatch(animeId: number, episode: number, signal: AbortSignal)
   return { ...data, episodes: known ?? data.episodes ?? [] }
 }
 
-export function preloadWatch(animeId: number, episode: number) {
+export function preloadWatch(animeId: number, episode: number, episodes?: number[]) {
   if (nextWatch?.animeId === animeId && nextWatch.episode === episode && nextWatch.expiresAt > Date.now()) return
-  const request = fetchWatch(animeId, episode, AbortSignal.timeout(30_000))
+  const request = fetchWatch(animeId, episode, AbortSignal.timeout(30_000), episodes)
   nextWatch = { animeId, episode, expiresAt: Date.now() + 30_000, request }
   void request.catch(() => {
     if (nextWatch?.request === request) nextWatch = undefined
   })
 }
 
-export function loadWatch(animeId: number, episode: number, signal: AbortSignal) {
+export function loadWatch(animeId: number, episode: number, signal: AbortSignal, episodes?: number[]) {
   const preload = nextWatch
   if (preload?.animeId === animeId && preload.episode === episode && preload.expiresAt > Date.now()) {
     nextWatch = undefined
     return preload.request
   }
-  return fetchWatch(animeId, episode, signal)
+  return fetchWatch(animeId, episode, signal, episodes)
 }

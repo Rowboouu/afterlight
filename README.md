@@ -63,6 +63,12 @@ For an existing deployment, apply pending migrations with `pnpm.cmd supabase db 
 
 The workflow downloads the feed one page at a time, shares the site's Anikoto request limit, and publishes the refreshed snapshot only after every page passes validation. If a page fails, Home keeps the last complete snapshot. [Vercel Workflow](https://vercel.com/workflows)
 
+### Hosted episode previews
+
+The daily hosted cron also queues an episode preview workflow and returns its `previewRunId`. It saves verified AniZip thumbnail URLs in Supabase. Hosted pages render those URLs directly without waiting for a live metadata lookup. Local mode keeps its live preview lookup.
+
+Each run checks up to 250 titles from the Anikoto catalog, prioritizing recently viewed titles. A first pass over about 9,759 titles takes roughly 40 daily runs at full capacity, plus retries and refreshes. After that, the workflow focuses on new or changed titles and periodic refreshes. Supabase stores thumbnail URLs and basic metadata. If the earlier upload workflow already ran on a deployment, its old preview bucket can be cleaned up separately in Supabase Storage. Apply pending migrations with `pnpm.cmd supabase db push --remote` before deploying the matching code.
+
 To seed Supabase before the first cron run or publish a fresh local snapshot manually, set the Supabase variables locally and run `pnpm.cmd run publish:anikoto`. Run `pnpm.cmd run sync:anikoto` first if you need to build the SQLite snapshot. The publish command sends MAL IDs and Sub/Dub counts.
 
 ### Profile

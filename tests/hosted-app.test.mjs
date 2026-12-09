@@ -51,6 +51,12 @@ before(async () => {
       const user = [primaryUser, otherUser].find(candidate => usernames.get(candidate.id) === body.p_username)
       return response.end(JSON.stringify(user?.email ?? null))
     }
+    if (pathname === "/rest/v1/rpc/queue_episode_preview") {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      calls.push({ previewQueue: JSON.parse(Buffer.concat(chunks).toString()), authorization: request.headers.authorization })
+      return response.end("null")
+    }
     if (pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "password") {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
@@ -75,6 +81,21 @@ before(async () => {
         access_token: token, refresh_token: "fixture", expires_at: expiresAt, expires_in: 3_600,
         token_type: "bearer", user: primaryUser,
       }))
+    }
+    if (request.headers.authorization === "Bearer fixture-service-key") {
+      if (pathname === "/rest/v1/anikoto_cache") return response.end(JSON.stringify([{
+        mal_id: 64340, series_id: "64340", episodes_json: [{ number: 1, sub: "https://megaplay.buzz/stream/s-2/64340/sub" }],
+        checked_at: Date.now(),
+      }]))
+      if (pathname === "/rest/v1/anikoto_summary_snapshot") return response.end('[{"mal_id":64340,"sub_count":11,"dub_count":2}]')
+      if (pathname === "/rest/v1/anikoto_verified_counts") return response.end("[]")
+      if (pathname === "/rest/v1/episode_preview_cache") {
+        calls.push({ previewCacheRead: url.searchParams.get("mal_id"), previewCacheSelect: url.searchParams.get("select") })
+        return response.end(JSON.stringify([{
+          previews: { 1: { thumbnail: "https://artworks.thetvdb.com/banners/episodes/64340/fixture.webp", title: "Cached episode", stored: true } },
+          image_slot: 1,
+        }]))
+      }
     }
     const user = usersByAuthorization.get(request.headers.authorization)
     if (!user) {
@@ -134,9 +155,26 @@ before(async () => {
   const port = socket.address().port
   await new Promise(resolve => socket.close(resolve))
   base = `http://127.0.0.1:${port}`
+  const fixtureImport = `data:text/javascript;base64,${Buffer.from(`
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.hostname === "graphql.anilist.co") return new Response(JSON.stringify({ data: { Media: {
+        id: 64340, idMal: 64340, title: { english: "Fixture Anime", romaji: "Fixture Anime", native: "Fixture" },
+        coverImage: { extraLarge: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx1.jpg" },
+        episodes: 1, genres: [], characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] }
+      } } }), { headers: { "content-type": "application/json" } });
+      if (url.hostname === "api.ani.zip" || url.hostname === "api.jikan.moe") {
+        console.error("Hosted page attempted a live preview lookup");
+        throw new Error("Unexpected provider request");
+      }
+      return originalFetch(input, init);
+    };
+  `).toString("base64")}`
   app = spawn(process.execPath, ["node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", String(port)], {
     env: {
       ...process.env, AFTERLIGHT_MODE: "hosted", VERCEL: "0", NEXT_TELEMETRY_DISABLED: "1",
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${fixtureImport}`].filter(Boolean).join(" "),
       NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${upstream.address().port}`,
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "fixture-key",
       SUPABASE_SECRET_KEY: "fixture-service-key",
@@ -285,6 +323,29 @@ test("hosted library queries use the verified account and block foreign-origin w
   })
   assert.equal(foreign.status, 403)
   assert.equal((await fetch(base + "/api/media/test", { headers: { Cookie: cookie } })).status, 403)
+})
+
+test("hosted anime details use cached episode artwork and queue a warmup", async () => {
+  const response = await fetch(base + "/anime/64340", { headers: { Cookie: cookie } })
+  assert.equal(response.status, 200, `Expected hosted anime details.\n${output}`)
+  const html = await response.text()
+  assert.match(html, /Watch episodes/)
+  assert.match(html, /href="\/watch\/64340\/11"/)
+  assert.doesNotMatch(html, /href="\/watch\/64340\/12"/)
+  const watch = await fetch(base + "/watch/64340/6", { headers: { Cookie: cookie } })
+  assert.equal(watch.status, 200)
+  const watchHtml = await watch.text()
+  assert.match(watchHtml, /aria-label="Episode 11"/)
+  assert.doesNotMatch(watchHtml, /aria-label="Episode 12"/)
+  const originalImage = "https://artworks.thetvdb.com/banners/episodes/64340/fixture.webp"
+  assert.ok(html.includes(`src="${originalImage}"`))
+  assert.doesNotMatch(html, /\/storage\/v1\/object\/public\/episode-previews/)
+  assert.doesNotMatch(output, /Hosted page attempted a live preview lookup/)
+  assert.ok(calls.some(call => call.previewCacheRead === "eq.64340" && call.previewCacheSelect === "previews"))
+  const queued = () => calls.some(call => call.previewQueue?.p_mal_id === 64340
+    && call.authorization === "Bearer fixture-service-key")
+  for (let attempt = 0; attempt < 50 && !queued(); attempt++) await delay(20)
+  assert.ok(queued())
 })
 
 test("hosted started progress writes are scoped to the verified account", async () => {

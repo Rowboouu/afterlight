@@ -13,6 +13,8 @@ const config: NextConfig = {
       { protocol: "https", hostname: "cdn.anipixcdn.co", port: "", pathname: "/thumbnail/*", search: "" },
       { protocol: "https", hostname: "img1.ak.crunchyroll.com", port: "", pathname: "/i/**" },
       { protocol: "https", hostname: "i.ytimg.com", port: "", pathname: "/vi/*/mqdefault.jpg", search: "" },
+      { protocol: "https", hostname: "artworks.thetvdb.com", port: "", pathname: "/banners/episodes/**", search: "" },
+      { protocol: "https", hostname: "artworks.thetvdb.com", port: "", pathname: "/banners/v4/episode/**", search: "" },
     ],
   },
   async headers() {

@@ -25,6 +25,12 @@ export interface AnimeDetail extends Item {
   recommendations: Item[]
 }
 
+export type EpisodePreview = {
+  thumbnail?: string
+  alternateThumbnail?: string
+  title?: string
+}
+
 export interface EpisodeAudioCounts {
   sub: number | null
   dub: number | null

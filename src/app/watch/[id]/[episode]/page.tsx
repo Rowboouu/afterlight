@@ -5,6 +5,7 @@ import { getLibraryForRequest } from '@/server/hosted/library';
 import Playback from '@/components/playback/Playback';
 import type { AnimeDetail } from '@/lib/contracts';
 import { isAnimeId } from '@/lib/anime-id';
+import { getEpisodeGrid } from '@/server/providers';
 
 type Props = {
   params: Promise<{ id: string; episode: string }>;
@@ -30,5 +31,6 @@ export default async function WatchPage({ params }: Props) {
     if (saved) anime = { ...saved, characters: [], related: [], recommendations: [] };
   } catch { /* Database initialization may not be available yet. */ }
   if (!anime) anime = { id: animeId, title: `Configured anime #${animeId}`, genres: [], characters: [], related: [], recommendations: [] };
-  return <Playback key={`${animeId}-${episodeNumber}`} anime={anime} episode={episodeNumber} />;
+  const episodes = await getEpisodeGrid(anime);
+  return <Playback key={`${animeId}-${episodeNumber}`} anime={anime} episode={episodeNumber} episodes={episodes} />;
 }

@@ -89,7 +89,17 @@ globalThis.fetch = async (input, init) => {
     return Response.json({ data: [
       { mal_id: 7001, episode: "Episode 1", title: "Asteroid Blues", images: { jpg: { image_url: "https://cdn.myanimelist.net/images/episode/bebop-1.jpg" } } },
       { mal_id: 9, episode: "Episode 9", title: "Another Episode" },
+      { mal_id: 11, episode: "Episode 11", images: { jpg: { image_url: "https://cdn.myanimelist.net/images/episode/bebop-11.jpg" } } },
     ], pagination: { last_visible_page: 1 } })
+  }
+  if (url === "https://api.ani.zip/mappings?mal_id=1") {
+    appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "anizip:1\\n")
+    return Response.json({ mappings: { mal_id: 1 }, episodes: {
+      "1": { episode: "1", image: "https://artworks.thetvdb.com/banners/episodes/1/anizip-1.jpg" },
+      "9": { episode: "9", image: "https://artworks.thetvdb.com/banners/v4/episode/9/screencap/bebop-9.jpg" },
+      "10": { episode: "10", image: "https://artworks.thetvdb.com/banners/episodes/1/metadata-only-10.jpg" },
+      "11": { episode: "11", image: "https://untrusted.example/banners/episodes/1/unsafe-11.jpg" },
+    } })
   }
   if (url.startsWith("https://anikototvapi.vercel.app/api/search?keyword=")) {
     appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "search\\n")
@@ -259,7 +269,8 @@ test("automatic Anikoto lookup uses title search then confirms exact MAL ID befo
   const detailHtml = await page.text()
   assert.ok(detailHtml.includes(`href="/watch/${detail.id}/1"`))
   assert.ok(detailHtml.includes("catalog-page--wide") && detailHtml.includes("aspect-video"))
-  assert.ok(detailHtml.includes("Asteroid Blues") && detailHtml.includes("bebop-1.jpg"))
+  assert.match(detailHtml, /Asteroid Blues/)
+  assert.match(detailHtml, /<img[^>]+anizip-1\.jpg/)
   assert.ok(!detailHtml.includes(`href="/watch/${detail.id}/9"`))
   const episodesResponse = await req(`/api/store/episodes?animeId=${detail.id}`)
   assert.equal(episodesResponse.status, 200)
@@ -356,7 +367,7 @@ test("daily sync preserves checked counts and the last complete snapshot", async
     const beforeDetail = await readFile(upstreamLog, "utf8")
     const page = await req("/anime/1")
     assert.ok((await page.text()).includes('href="/watch/1/1"'))
-    assert.equal(await readFile(upstreamLog, "utf8"), beforeDetail + "series\n")
+    assert.equal(await readFile(upstreamLog, "utf8"), beforeDetail)
   } finally {
     db.close()
   }
@@ -500,4 +511,35 @@ test("authorized YouTube sources require YouTube and retain a canonical watch UR
   assert.equal(item?.type, "youtube")
   assert.equal(item?.url, "https://www.youtube.com/watch?v=3wZaEo85M_g")
   assert.equal((await mutate(`providers?id=${encodeURIComponent(item.id)}`, "DELETE")).status, 200)
+})
+
+test("playable episode previews prefer AniZip and fall back to Jikan", async () => {
+  const ids = []
+  try {
+    for (const episode of [9, 11]) {
+      const response = await mutate("providers", "PUT", {
+        animeId: 1, episode, label: "Test source", type: "mp4", url: `https://media.example/bebop-${episode}.mp4`,
+      })
+      assert.equal(response.status, 200)
+      ids.push((await response.json()).id)
+    }
+    const page = await req("/anime/1")
+    assert.equal(page.status, 200)
+    const html = await page.text()
+    assert.match(html, /Asteroid Blues/)
+    assert.match(html, /<img[^>]+anizip-1\.jpg/)
+    assert.doesNotMatch(html, /<img[^>]+bebop-1\.jpg/)
+    assert.match(html, /Another Episode/)
+    assert.match(html, /bebop-9\.jpg/)
+    assert.match(html, /<img[^>]+bebop-11\.jpg/)
+    assert.match(html, /href="\/watch\/1\/11"/)
+    assert.doesNotMatch(html, /metadata-only-10|unsafe-11|href="\/watch\/1\/10"/)
+    await (await req("/anime/1")).text()
+    const log = await readFile(upstreamLog, "utf8")
+    assert.equal(log.match(/anizip:1/g)?.length, 1)
+  } finally {
+    for (const id of ids) {
+      assert.equal((await mutate(`providers?id=${encodeURIComponent(id)}`, "DELETE")).status, 200)
+    }
+  }
 })

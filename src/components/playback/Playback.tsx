@@ -7,7 +7,7 @@ import { useRouter } from 'next/navigation';
 import { ArrowLeft, Captions, ChevronLeft, ChevronRight, Maximize2, Mic, Minimize2, PictureInPicture2 } from 'lucide-react';
 import type { AnimeDetail, Item, Source, Settings } from '@/lib/contracts';
 import { notifyWatchHistoryChanged } from '@/lib/watch-history';
-import { loadWatch, preloadWatch, readWatchEpisodes } from '@/lib/watch-episodes';
+import { loadWatch, preloadWatch } from '@/lib/watch-episodes';
 import { youtubeVideoId } from '@/lib/youtube';
 import YouTubeEpisode from './YouTubeEpisode';
 import { CommunityEpisode } from './CommunityEpisode';
@@ -20,7 +20,7 @@ import './playback.css';
 type SaveState = 'idle' | 'saved' | 'saving' | 'error';
 type ProgressUpdate = { position: number; duration: number } | { started: true };
 
-export default function Playback({ anime, episode }: { anime: AnimeDetail; episode: number }) {
+export default function Playback({ anime, episode, episodes }: { anime: AnimeDetail; episode: number; episodes: number[] }) {
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement>(null);
   const artRef = useRef<Artplayer | null>(null);
@@ -33,7 +33,6 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
   const playbackPositionRef = useRef<number | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
   const [selected, setSelected] = useState(0);
-  const [availableEpisodes, setAvailableEpisodes] = useState<number[] | undefined>(() => readWatchEpisodes(anime.id));
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -55,10 +54,9 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
     async function loadEpisode() {
       if (signal.aborted) return;
       try {
-        const data = await loadWatch(anime.id, episode, signal);
+        const data = await loadWatch(anime.id, episode, signal, episodes);
         if (signal.aborted) return;
         setSources(data.sources);
-        setAvailableEpisodes(data.episodes);
         setSettings(data.settings);
         setPlaybackSpeed(data.settings.speed);
         if (data.settings.subtitle !== 'off') setCaption(data.settings.subtitle);
@@ -67,7 +65,7 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
           setResume(progress.position);
           playbackPositionRef.current = progress.position;
         }
-        if (!data.sources.length) setError('No playable source is configured for this episode. Add one in Settings.');
+        if (!data.sources.length) setError('This episode is currently unavailable.');
       } catch {
         if (!signal.aborted) setError('Could not load episode sources. Check your connection and try again.');
       } finally {
@@ -77,7 +75,7 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
     // A mount discarded before the next microtask does not start an upstream lookup.
     queueMicrotask(() => void loadEpisode());
     return () => controller.abort();
-  }, [anime.id, episode]);
+  }, [anime.id, episode, episodes]);
 
   const source = sources[selected];
   const artwork = anime.banner || anime.cover;
@@ -221,9 +219,8 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const episodes = availableEpisodes ?? [];
   const goEpisode = (num: number) => {
-    preloadWatch(anime.id, num);
+    preloadWatch(anime.id, num, episodes);
     router.push(`/watch/${anime.id}/${num}`);
   };
   const previous = episodes.filter((n) => n < episode).at(-1) ?? null;
@@ -360,7 +357,7 @@ export default function Playback({ anime, episode }: { anime: AnimeDetail; episo
             </div>
           </section>}
         </section>
-        <WatchEpisodes episodes={episodes} episode={episode} loading={loading && !availableEpisodes} onSelect={number => { if (number !== episode) goEpisode(number); }} />
+        <WatchEpisodes episodes={episodes} episode={episode} loading={false} onSelect={number => { if (number !== episode) goEpisode(number); }} />
         <WatchAnimeInfo anime={anime} />
         <WatchSidebar anime={anime} />
       </div>

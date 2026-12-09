@@ -4,7 +4,7 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { Suspense, use, useEffect, useState } from 'react'
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Heart, Play, Star, type LucideIcon } from 'lucide-react'
-import type { AnimeDetail, LibraryEntry, LibraryStatus } from '@/lib/contracts'
+import type { AnimeDetail, EpisodePreview as EpisodePreviewData, LibraryEntry, LibraryStatus } from '@/lib/contracts'
 import { preloadWatch, rememberWatchEpisodes } from '@/lib/watch-episodes'
 import { libraryStatusOptions } from '@/lib/library-statuses'
 import { Dropdown } from '@/components/ui/dropdown'
@@ -13,7 +13,8 @@ import { scoreOf, titleOf, yearOf } from './catalog'
 const statuses = [{ value: '' as const, label: 'Set library status' }, ...libraryStatusOptions]
 const episodeLoading = <p className="catalog-state" role="status">Loading episodes…</p>
 
-type EpisodePreviews = Record<number, { thumbnail?: string; title?: string }>
+type EpisodePreviews = Record<number, EpisodePreviewData>
+type EpisodeGridData = { list: number[] | null; cachedPreviews?: EpisodePreviews }
 const episodesPerPage = 24
 
 function EpisodePageButton({ icon: Icon, label, disabled, onClick }: {
@@ -28,30 +29,39 @@ function EpisodePageButton({ icon: Icon, label, disabled, onClick }: {
   </button>
 }
 
-function EpisodeArtwork({ thumbnail, fallback }: { thumbnail?: string; fallback?: string }) {
+function EpisodeArtwork({ images, directImages }: {
+  images: readonly (string | undefined)[]
+  directImages?: readonly (string | undefined)[]
+}) {
   const [unavailable, setUnavailable] = useState<string[]>([])
-  const image = [thumbnail, fallback].find(url => url && !unavailable.includes(url))
-  return image ? <Image src={image} alt="" fill sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, (max-width: 1536px) 25vw, 17vw"
+  const image = images.find(url => url && !unavailable.includes(url))
+  return image ? <Image src={image} alt="" fill unoptimized={directImages?.includes(image)} sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, (max-width: 1536px) 25vw, 17vw"
     className="object-cover opacity-85 motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-[1.04]"
     onError={() => setUnavailable(previous => [...previous, image])} /> : null
 }
 
-function EpisodePreview({ episode, previews, official, artwork }: { episode: number; previews: Promise<EpisodePreviews>; official?: string; artwork?: string }) {
-  const preview = use(previews)[episode]
+function EpisodePreview({ episode, preview, official, artwork, direct }: {
+  episode: number; preview?: EpisodePreviewData; official?: string; artwork?: string; direct?: boolean
+}) {
+  const thumbnails = [preview?.thumbnail, preview?.alternateThumbnail]
   return <>
-    <EpisodeArtwork thumbnail={preview?.thumbnail ?? official} fallback={artwork} />
+    <EpisodeArtwork images={[...thumbnails, official, artwork]} directImages={direct ? thumbnails : undefined} />
     {preview?.title && preview.title.toLowerCase() !== `episode ${episode}` && <span title={preview.title} className="absolute inset-x-0 bottom-0 z-10 truncate bg-linear-to-t from-black/90 to-transparent px-2 pb-2 pt-6 text-xs font-medium text-white sm:px-3">{preview.title}</span>}
   </>
 }
 
-function EpisodeLinks({ animeId, episodes, previews, officialArtwork, artwork }: {
+function LiveEpisodePreview({ episode, previews, official, artwork }: { episode: number; previews: Promise<EpisodePreviews>; official?: string; artwork?: string }) {
+  return <EpisodePreview episode={episode} preview={use(previews)[episode]} official={official} artwork={artwork} />
+}
+
+function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork }: {
   animeId: number
-  episodes: Promise<number[] | null>
+  episodeGrid: Promise<EpisodeGridData>
   previews?: Promise<EpisodePreviews>
   officialArtwork: Record<number, string>
   artwork?: string
 }) {
-  const initial = use(episodes)
+  const { list: initial, cachedPreviews } = use(episodeGrid)
   const [retried, setRetried] = useState<number[] | null | undefined>()
   const [pending, setPending] = useState(false)
   const [page, setPage] = useState(0)
@@ -78,14 +88,15 @@ function EpisodeLinks({ animeId, episodes, previews, officialArtwork, artwork }:
   return <>
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 2xl:grid-cols-6">
       {list.slice(pageStart, pageStart + episodesPerPage).map(episode => {
-        const fallback = <EpisodeArtwork thumbnail={officialArtwork[episode]} fallback={artwork} />
+        const fallback = <EpisodeArtwork images={[officialArtwork[episode], artwork]} />
         return <Link className="group block w-full max-w-[22rem] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)] transition-colors hover:border-[var(--accent)]" href={`/watch/${animeId}/${episode}`} key={episode} prefetch={false}
           onNavigate={() => {
             rememberWatchEpisodes(animeId, list)
             preloadWatch(animeId, episode)
           }}>
           <div className="relative isolate aspect-video overflow-hidden bg-linear-to-br from-neutral-800 to-neutral-950">
-            {previews ? <Suspense fallback={fallback}><EpisodePreview episode={episode} previews={previews} official={officialArtwork[episode]} artwork={artwork} /></Suspense> : fallback}
+            {previews ? <Suspense fallback={fallback}><LiveEpisodePreview episode={episode} previews={previews} official={officialArtwork[episode]} artwork={artwork} /></Suspense>
+              : <EpisodePreview episode={episode} preview={cachedPreviews?.[episode]} official={officialArtwork[episode]} artwork={artwork} direct />}
             <span className="pointer-events-none absolute inset-0 z-20 grid place-items-center" aria-hidden="true">
               <span className="grid size-9 place-items-center rounded-full bg-black/65 text-white ring-1 ring-white/40 transition-colors group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-foreground)] sm:size-11"><Play size={17} fill="currentColor" /></span>
             </span>
@@ -108,9 +119,9 @@ function EpisodeLinks({ animeId, episodes, previews, officialArtwork, artwork }:
   </>
 }
 
-export function AnimeDetails({ anime, episodes, previews, officialArtwork }: {
+export function AnimeDetails({ anime, episodeGrid, previews, officialArtwork }: {
   anime: AnimeDetail
-  episodes: Promise<number[] | null>
+  episodeGrid: Promise<EpisodeGridData>
   previews?: Promise<EpisodePreviews>
   officialArtwork: Record<number, string>
 }) {
@@ -126,6 +137,6 @@ export function AnimeDetails({ anime, episodes, previews, officialArtwork }: {
       <button className="catalog-button catalog-detail-control" disabled={busy} aria-pressed={entry?.favorite||false} onClick={()=>void save({favorite:!entry?.favorite})}><Heart size={16} fill={entry?.favorite?'currentColor':'none'}/>{entry?.favorite?'Favorited':'Add to favorites'}</button>
     </div>{notice&&<p role="status" className="catalog-notice">{notice}</p>}
     </div></section>
-    <section className="catalog-section"><div className="catalog-section__head"><h2>Watch episodes</h2></div><Suspense fallback={episodeLoading}><EpisodeLinks animeId={anime.id} episodes={episodes} previews={previews} officialArtwork={officialArtwork} artwork={anime.banner || anime.cover} /></Suspense></section>
+    <section className="catalog-section"><div className="catalog-section__head"><h2>Watch episodes</h2></div><Suspense fallback={episodeLoading}><EpisodeLinks animeId={anime.id} episodeGrid={episodeGrid} previews={previews} officialArtwork={officialArtwork} artwork={anime.banner || anime.cover} /></Suspense></section>
     {anime.characters.length>0&&<section className="catalog-section"><div className="catalog-section__head"><h2>Characters</h2></div><div className="catalog-cast">{anime.characters.map(c=><div className="catalog-cast__item" key={c.id}>{c.image&&<Image src={c.image} alt="" width={74} height={74}/>}<strong>{c.name}</strong>{c.role&&<div className="catalog-notice">{c.role}</div>}</div>)}</div></section>}</>
 }
