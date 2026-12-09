@@ -42,6 +42,13 @@ The database defaults to `data/anime.sqlite`. To set a different location, copy 
 
 For an existing deployment, apply pending migrations with `pnpm.cmd supabase db push --remote` before deploying the matching code. New hosted accounts start with empty libraries. Local media folders, custom streaming sources, and personal data saved in SQLite are available in local mode.
 
+### Hosted authentication security
+
+- New passwords must contain at least 15 characters and may use at most 72 UTF-8 bytes (the bcrypt input limit). This app-side minimum applies when setting or resetting a password. Existing passwords remain accepted for sign-in. In Supabase, open **Authentication → Sign In / Providers → Email** and set the minimum password length to **15** to cover password changes made directly through Supabase. [Password security](https://supabase.com/docs/guides/auth/password-security)
+- If your Supabase plan supports it, enable **Leaked Password Protection** in the same Auth settings. Supabase documents this feature as available on Pro and above. [Password security](https://supabase.com/docs/guides/auth/password-security)
+- Hosted sessions use server-only `HttpOnly` auth cookies with `Secure` on Vercel. The server hashes client identifiers for rate limiting using the existing Supabase secret key. Keep that key in the server-side environment.
+- The app applies per-client limits of **20 sign-in attempts per minute** and **5 password reset requests per 15 minutes**. Vercel supplies the client IP to the app. Loopback requests share a common local quota. These limits complement Supabase Auth's own rate limits. Apply the auth-rate-limit migration before deploying code that uses it.
+
 ### Daily hosted episode-count sync
 
 1. Apply the Supabase migrations from the hosted setup. The cron migration uses a lease to prevent concurrent syncs from publishing over each other.

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { loginEmail, loginUsername } from "@/lib/login"
 import { hostedAdmin } from "@/server/hosted/admin"
 import { redirectWithAuth, setAccountPreferenceCookies } from "@/server/hosted/auth"
+import { readAuthForm } from "@/server/hosted/auth-form"
+import { takeAuthRequestSlot } from "@/server/hosted/auth-rate-limit"
 import { hostedMode, hostedOrigin, safeNextPath, supabaseConfig } from "@/server/hosted/config"
 import { sameOriginWrite } from "@/server/local-request"
 
@@ -16,13 +18,14 @@ export async function POST(request: NextRequest) {
   if (!sameOriginWrite(request) || request.headers.get("origin") !== origin) return new NextResponse("Same-origin request required.", { status: 403 })
   const config = supabaseConfig()
   if (!config) return fail("configuration")
-  const form = await request.formData().catch(() => null)
+  const form = await readAuthForm(request)
   const next = safeNextPath(form?.get("next"))
   const identifier = form?.get("identifier")
   const password = form?.get("password")
   if (next !== "/") back.searchParams.set("next", next)
   if (typeof password !== "string" || !password || password.length > 1024) return fail("credentials")
   try {
+    if (!await takeAuthRequestSlot(request, "sign-in")) return fail("rate")
     let email = loginEmail(identifier)
     if (!email) {
       const username = loginUsername(identifier)
@@ -34,6 +37,7 @@ export async function POST(request: NextRequest) {
     }
     const { client, response } = redirectWithAuth(request, new URL(next, origin), config)
     const { data, error } = await client.auth.signInWithPassword({ email, password })
+    if (error?.status === 429) return fail("rate")
     if (error && error.status && error.status >= 500) return fail("unavailable")
     if (error || !data.user) return fail("credentials")
     await setAccountPreferenceCookies(response, client, data.user, origin)

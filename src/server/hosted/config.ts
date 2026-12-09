@@ -10,6 +10,10 @@ export function supabaseConfig() {
   return url && key ? { url, key } : null
 }
 
+export function sessionCookieOptions(secure = process.env.VERCEL === "1") {
+  return { path: "/", sameSite: "lax" as const, httpOnly: true, secure }
+}
+
 export function safeNextPath(value: unknown): string {
   if (typeof value !== "string" || !value.startsWith("/") || /^\/[/\\]/.test(value) || /[\\\u0000-\u001f\u007f]/.test(value)) return "/"
   const target = new URL(value, "https://afterlight.invalid")

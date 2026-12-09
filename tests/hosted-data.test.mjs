@@ -29,7 +29,7 @@ before(async () => {
       ('00000000-0000-0000-0000-000000000009', 'ivan@example.test', '{"afterlight_profile":{"displayName":"Reserved_1"}}'),
       ('00000000-0000-0000-0000-000000000010', 'judy@example.test', '{"afterlight_profile":{"displayName":12345}}');
   `)
-  for (const migration of ["202612090001_hosted_user_data.sql", "202612090002_replace_anikoto_summary.sql", "202612090003_hosted_anikoto_cron.sql", "202612090004_account_usernames.sql"]) {
+  for (const migration of ["202612090001_hosted_user_data.sql", "202612090002_replace_anikoto_summary.sql", "202612090003_hosted_anikoto_cron.sql", "202612090004_account_usernames.sql", "202612090006_auth_request_limits.sql"]) {
     await db.exec(await readFile(new URL(`../supabase/migrations/${migration}`, import.meta.url), "utf8"))
   }
   await db.exec("insert into public.account_usernames values ('00000000-0000-0000-0000-000000000007', 'already_set'), ('00000000-0000-0000-0000-000000000009', 'reserved_1')")
@@ -57,11 +57,44 @@ test("usernames are unique and scoped to the current account, with private email
     await assert.rejects(db.query("insert into account_usernames values ($1, 'alice_1')", [bob]), { code: "23505" })
     await assert.rejects(db.query("insert into account_usernames values ($1, 'Bob')", [bob]), { code: "23514" })
     await assert.rejects(db.query("insert into account_usernames values ($1, 'stolen') on conflict (user_id) do update set username = excluded.username", [alice]), { code: "42501" })
+    await assert.rejects(db.query("delete from account_usernames where user_id = $1", [alice]), { code: "42501" })
   })
   await db.exec("set role service_role")
   try {
     assert.deepEqual((await db.query("select resolve_login_email('alice_1') as email, resolve_login_email('unknown') as missing")).rows,
       [{ email: "alice@example.test", missing: null }])
+  } finally {
+    await db.exec("reset role")
+  }
+})
+
+test("authentication request limits are private, action-scoped, and enforce each cap", async () => {
+  const hashA = "a".repeat(64)
+  const hashB = "b".repeat(64)
+  assert.deepEqual((await db.query("select has_table_privilege('anon', 'public.auth_request_limits', 'select') as anon_read, has_table_privilege('authenticated', 'public.auth_request_limits', 'select,insert,update,delete') as user_access, has_function_privilege('anon', 'public.take_auth_request_slot(text,text)', 'execute') as anon_call, has_function_privilege('authenticated', 'public.take_auth_request_slot(text,text)', 'execute') as user_call, has_function_privilege('service_role', 'public.take_auth_request_slot(text,text)', 'execute') as service_call")).rows[0], {
+    anon_read: false, user_access: false, anon_call: false, user_call: false, service_call: true,
+  })
+  await db.exec("set role authenticated")
+  try {
+    await assert.rejects(db.query("select public.take_auth_request_slot('sign-in', $1)", [hashA]), { code: "42501" })
+  } finally {
+    await db.exec("reset role")
+  }
+  await db.exec("set role service_role")
+  try {
+    for (let index = 0; index < 20; index++) {
+      assert.equal((await db.query("select public.take_auth_request_slot('sign-in', $1) as ok", [hashA])).rows[0].ok, true)
+    }
+    assert.equal((await db.query("select public.take_auth_request_slot('sign-in', $1) as ok", [hashA])).rows[0].ok, false)
+    assert.equal((await db.query("select public.take_auth_request_slot('sign-in', $1) as ok", [hashB])).rows[0].ok, true)
+    for (let index = 0; index < 5; index++) {
+      assert.equal((await db.query("select public.take_auth_request_slot('password-reset', $1) as ok", [hashA])).rows[0].ok, true)
+    }
+    assert.equal((await db.query("select public.take_auth_request_slot('password-reset', $1) as ok", [hashA])).rows[0].ok, false)
+    assert.equal((await db.query("select public.take_auth_request_slot('password-reset', $1) as ok", [hashB])).rows[0].ok, true)
+    await assert.rejects(db.query("select public.take_auth_request_slot('other', $1)", [hashB]), { code: "22023" })
+    await assert.rejects(db.query("select public.take_auth_request_slot('sign-in', $1)", ["A".repeat(64)]), { code: "22023" })
+    await assert.rejects(db.query("select public.take_auth_request_slot('sign-in', 'not-a-hash')"), { code: "22023" })
   } finally {
     await db.exec("reset role")
   }

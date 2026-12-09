@@ -14,7 +14,9 @@ export default async function ForgotPasswordPage({ searchParams }: Props) {
       ? "Password recovery is temporarily unavailable. Please try again."
       : params.error === "invalid"
         ? "That password reset link is invalid or expired. Request a new link and open it in this browser."
-        : null
+        : params.error === "rate"
+          ? "Too many password reset requests. Wait a few minutes and try again."
+          : null
 
   return (
     <main className="auth-page">

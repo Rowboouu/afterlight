@@ -1,5 +1,5 @@
 export const accountSecurityPath = "/account/security"
-export const minimumPasswordLength = 8
+export const minimumPasswordLength = 15
 
 export function loginUsername(value: unknown): string | null {
   if (typeof value !== "string") return null

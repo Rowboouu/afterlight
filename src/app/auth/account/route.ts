@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { loginUsername, minimumPasswordLength } from "@/lib/login"
 import { getHostedSession } from "@/server/hosted/auth"
+import { readAuthForm } from "@/server/hosted/auth-form"
 import { hostedMode, hostedOrigin } from "@/server/hosted/config"
 import { sameOriginWrite } from "@/server/local-request"
 
@@ -22,7 +23,7 @@ export async function POST(request: NextRequest) {
     target.searchParams.set("next", "/profile")
     return NextResponse.redirect(target, 303)
   }
-  const form = await request.formData().catch(() => null)
+  const form = await readAuthForm(request)
   const intent = form?.get("intent")
   if (intent === "username") {
     const username = loginUsername(form?.get("username"))

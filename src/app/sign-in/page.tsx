@@ -14,9 +14,11 @@ export default async function SignInPage({ searchParams }: Props) {
       ? "That username or email and password combination was not recognized."
       : params.error === "invalid"
         ? "Your sign-in could not be completed. Please try again."
-        : params.error === "unavailable"
-          ? "Sign-in is temporarily unavailable. Please try again."
-          : null
+        : params.error === "rate"
+          ? "Too many sign-in attempts. Wait a moment and try again."
+          : params.error === "unavailable"
+            ? "Sign-in is temporarily unavailable. Please try again."
+            : null
 
   return (
     <main className="auth-page">

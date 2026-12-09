@@ -1,6 +1,6 @@
 import { createServerClient, type CookieOptions } from "@supabase/ssr"
 import { NextResponse, type NextRequest } from "next/server"
-import { hostedMode, hostedOrigin, safeNextPath, supabaseConfig } from "@/server/hosted/config"
+import { hostedMode, hostedOrigin, safeNextPath, sessionCookieOptions, supabaseConfig } from "@/server/hosted/config"
 
 export async function proxy(request: NextRequest) {
   if (!hostedMode()) return NextResponse.next()
@@ -20,6 +20,7 @@ export async function proxy(request: NextRequest) {
 
   let response = NextResponse.next({ request })
   const supabase = createServerClient(config.url, config.key, {
+    cookieOptions: sessionCookieOptions(origin.startsWith("https:")),
     cookies: {
       getAll: () => request.cookies.getAll(),
       setAll(values: { name: string; value: string; options: CookieOptions }[]) {

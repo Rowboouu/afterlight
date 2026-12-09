@@ -24,12 +24,19 @@ let app
 let upstream
 let base
 let output = ""
+let denyAuthRequests = false
 
 before(async () => {
   upstream = createServer(async (request, response) => {
     const url = new URL(request.url, "http://127.0.0.1")
     const { pathname } = url
     response.setHeader("Content-Type", "application/json")
+    if (pathname === "/rest/v1/rpc/take_auth_request_slot") {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      calls.push({ authRequestSlot: JSON.parse(Buffer.concat(chunks).toString()), authorization: request.headers.authorization })
+      return response.end(JSON.stringify(!denyAuthRequests))
+    }
     if (pathname === "/auth/v1/recover") {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
@@ -163,6 +170,8 @@ test("hosted pages and APIs require a session", async () => {
   const target = new URL(page.headers.get("location"), base)
   assert.equal(target.pathname, "/sign-in")
   assert.equal(target.searchParams.get("next"), "/library?tab=favorites")
+  const signIn = await fetch(target)
+  assert.match(signIn.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/)
   assert.equal((await fetch(base + "/api/store/library")).status, 401)
 })
 
@@ -174,7 +183,7 @@ test("hosted password sign-in resolves usernames and preserves only safe redirec
   assert.equal(failed.status, 303)
   const failedLocation = new URL(failed.headers.get("location"), base)
   assert.equal(failedLocation.pathname, "/sign-in")
-  assert.equal(failedLocation.searchParams.get("error"), "credentials")
+  assert.equal(failedLocation.searchParams.get("error"), "credentials", output)
   assert.equal(failedLocation.searchParams.get("next"), "/library")
   const response = await fetch(base + "/auth/sign-in", {
     method: "POST", redirect: "manual", headers: { Origin: base },
@@ -186,7 +195,9 @@ test("hosted password sign-in resolves usernames and preserves only safe redirec
     && value.authorization === "Bearer fixture-service-key"))
   assert.ok(calls.some(value => value.passwordSignIn?.email === "member@example.test"
     && value.passwordSignIn?.password === "fixture-password"))
-  assert.ok(response.headers.getSetCookie().some(value => value.startsWith("sb-127-auth-token=base64-")))
+  const session = response.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token=base64-"))
+  assert.match(session ?? "", /; HttpOnly\b/)
+  assert.match(session ?? "", /; SameSite=Lax\b/i)
   assert.ok(response.headers.getSetCookie().some(value => value.startsWith("theme=light;")))
   assert.ok(response.headers.getSetCookie().some(value => value.startsWith("afterlight-avatar=")))
   const emailSignIn = await fetch(base + "/auth/sign-in", {
@@ -195,6 +206,31 @@ test("hosted password sign-in resolves usernames and preserves only safe redirec
   })
   assert.equal(emailSignIn.status, 303)
   assert.equal(emailSignIn.headers.get("location"), base + "/")
+})
+
+test("oversized auth forms and throttled requests never reach password verification or recovery", async () => {
+  const run = (path, fields, forwarded) => fetch(base + path, {
+    method: "POST", redirect: "manual", headers: { Origin: base, "x-vercel-forwarded-for": forwarded },
+    body: new URLSearchParams(fields),
+  })
+  const checkpoint = calls.length
+  const oversized = await run("/auth/sign-in", { identifier: "member", password: "password", extra: "x".repeat(16_384) }, "192.0.2.1")
+  assert.match(oversized.headers.get("location"), /[?&]error=credentials/)
+  assert.equal(calls.length, checkpoint)
+  denyAuthRequests = true
+  try {
+    const signIn = await run("/auth/sign-in", { identifier: "member", password: "password" }, "192.0.2.1")
+    assert.equal(signIn.headers.get("location"), base + "/sign-in?error=rate")
+    const reset = await run("/auth/password-reset", { email: "member@example.test" }, "192.0.2.2")
+    assert.equal(reset.headers.get("location"), base + "/forgot-password?error=rate")
+  } finally {
+    denyAuthRequests = false
+  }
+  const throttled = calls.slice(checkpoint)
+  assert.deepEqual(throttled.map(value => value.authRequestSlot?.p_action), ["sign-in", "password-reset"])
+  assert.match(throttled[0].authRequestSlot.p_client_hash, /^[a-f0-9]{64}$/)
+  assert.equal(throttled[0].authRequestSlot.p_client_hash, throttled[1].authRequestSlot.p_client_hash)
+  assert.ok(throttled.every(value => value.authorization === "Bearer fixture-service-key"))
 })
 
 test("password recovery redirects to a generic sent state with a safe recovery destination", async () => {
@@ -210,7 +246,9 @@ test("password recovery redirects to a generic sent state with a safe recovery d
   assert.equal(callback.origin, base)
   assert.equal(callback.pathname, "/auth/callback")
   assert.equal(callback.searchParams.get("next"), "/account/security?recovery=1")
-  const verifierCookie = response.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token-code-verifier="))?.split(";")[0]
+  const verifier = response.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token-code-verifier="))
+  assert.match(verifier ?? "", /; HttpOnly\b/)
+  const verifierCookie = verifier?.split(";")[0]
   assert.ok(verifierCookie)
   callback.searchParams.set("code", "fixture-code")
   const completed = await fetch(callback, {
@@ -223,11 +261,12 @@ test("password recovery redirects to a generic sent state with a safe recovery d
   const page = await fetch(completed.headers.get("location"), { headers: { Cookie: sessionCookie } })
   assert.equal(page.status, 200)
   assert.match(await page.text(), /id="password"/)
-  const setPassword = async (confirmPassword, origin = base) => fetch(base + "/auth/account", {
+  const setPassword = async (confirmPassword, origin = base, password = "new-fixture-password") => fetch(base + "/auth/account", {
     method: "POST", redirect: "manual", headers: { Cookie: sessionCookie, Origin: origin },
-    body: new URLSearchParams({ intent: "password", recovery: "1", password: "new-fixture-password", confirmPassword }),
+    body: new URLSearchParams({ intent: "password", recovery: "1", password, confirmPassword }),
   })
   assert.equal((await setPassword("new-fixture-password", "https://outside.example")).status, 403)
+  assert.equal((await setPassword("short-password", base, "short-password")).headers.get("location"), base + "/profile?error=length&recovery=1#password")
   assert.equal((await setPassword("different-password")).headers.get("location"), base + "/profile?error=mismatch&recovery=1#password")
   assert.equal((await setPassword("new-fixture-password")).headers.get("location"), base + "/profile?saved=password#password")
   assert.deepEqual(calls.filter(value => value.updatedPassword), [{ updatedPassword: "new-fixture-password", userId }])

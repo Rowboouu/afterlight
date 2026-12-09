@@ -4,13 +4,14 @@ import type { SupabaseClient, User } from "@supabase/supabase-js"
 import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
 import { profileAvatarCookie } from "@/lib/profile"
-import { supabaseConfig } from "./config"
+import { sessionCookieOptions, supabaseConfig } from "./config"
 import { hostedLibrary } from "./library"
 import { readProfile } from "./profile"
 
 export function redirectWithAuth(request: NextRequest, target: URL, config: NonNullable<ReturnType<typeof supabaseConfig>>, status = 303) {
   const response = NextResponse.redirect(target, { status, headers: { "Cache-Control": "private, no-store" } })
   const client = createServerClient(config.url, config.key, {
+    cookieOptions: sessionCookieOptions(target.protocol === "https:"),
     cookies: {
       getAll: () => request.cookies.getAll(),
       setAll(values: { name: string; value: string; options: CookieOptions }[]) {
@@ -39,6 +40,7 @@ export async function getHostedSession(): Promise<{ client: SupabaseClient; user
   if (!config) return null
   const jar = await cookies()
   const client = createServerClient(config.url, config.key, {
+    cookieOptions: sessionCookieOptions(),
     cookies: {
       getAll: () => jar.getAll(),
       setAll: (values: { name: string; value: string; options: CookieOptions }[]) => {
