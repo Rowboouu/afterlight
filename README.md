@@ -58,18 +58,18 @@ For an existing deployment, apply pending migrations with `pnpm.cmd supabase db 
    node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
    ```
 
-3. Deploy the Git commit containing `vercel.json` to **Production**. Vercel registers `/api/cron/anikoto-summary` at `0 19 * * *` UTC, which is 3:00 a.m. Asia/Manila. On Hobby it can start any time in the scheduled hour. The schedule applies to Production. [Vercel cron configuration](https://vercel.com/docs/schedules/cron-jobs) · [Hobby timing](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
-4. Open the project's **Cron Jobs** page in Vercel and use **Run** to test. The endpoint returns a workflow run ID when queued. Check the run's result in **Workflows**. A run that publishes a snapshot updates the `cloud_cron` timestamp in Supabase's `anikoto_sync_control` table. The `summary` timestamp tracks the snapshot used on Home. [Running and monitoring Vercel cron jobs](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs)
+3. Deploy the Git commit containing `vercel.json` to **Production**. Vercel activates the `anikoto-summary` schedule and retires the old Cron Job. The schedule sends `GET` to `/api/cron/anikoto-summary` daily at `0 19 * * *` UTC, which is 3:00 a.m. Asia/Manila. On Hobby, it can start within 15 minutes of the scheduled time. New Preview schedules start inactive. [Vercel migration guide](https://vercel.com/docs/schedules/migrate-from-cron-jobs) · [Schedule environments](https://vercel.com/docs/schedules/concepts#environments)
+4. In the Vercel project, open **Observability → Schedules**, select `anikoto-summary`, and click **Run Schedule**. Look for a `202` response with `runId` for the count sync and `previewRunId` for the preview refresh. Check both runs in **Workflows**. A run that publishes a snapshot updates the `cloud_cron` timestamp in Supabase's `anikoto_sync_control` table. The `summary` timestamp tracks the snapshot used on Home. [Managing Vercel schedules](https://vercel.com/docs/schedules/manage)
 
 The workflow downloads the feed one page at a time, shares the site's Anikoto request limit, and publishes the refreshed snapshot only after every page passes validation. If a page fails, Home keeps the last complete snapshot. [Vercel Workflow](https://vercel.com/workflows)
 
 ### Hosted episode previews
 
-The daily hosted cron also queues an episode preview workflow and returns its `previewRunId`. It saves verified AniZip thumbnail URLs in Supabase. Hosted pages render those URLs directly without waiting for a live metadata lookup. Local mode keeps its live preview lookup.
+The daily hosted schedule also queues an episode preview workflow and returns its `previewRunId`. It saves verified AniZip thumbnail URLs in Supabase. Hosted pages render those URLs directly without waiting for a live metadata lookup. Local mode keeps its live preview lookup.
 
 Each run checks up to 250 titles from the Anikoto catalog, prioritizing recently viewed titles. A first pass over about 9,759 titles takes roughly 40 daily runs at full capacity, plus retries and refreshes. After that, the workflow focuses on new or changed titles and periodic refreshes. Supabase stores thumbnail URLs and basic metadata. If the earlier upload workflow already ran on a deployment, its old preview bucket can be cleaned up separately in Supabase Storage. Apply pending migrations with `pnpm.cmd supabase db push --remote` before deploying the matching code.
 
-To seed Supabase before the first cron run or publish a fresh local snapshot manually, set the Supabase variables locally and run `pnpm.cmd run publish:anikoto`. Run `pnpm.cmd run sync:anikoto` first if you need to build the SQLite snapshot. The publish command sends MAL IDs and Sub/Dub counts.
+To seed Supabase before the first scheduled run or publish a fresh local snapshot manually, set the Supabase variables locally and run `pnpm.cmd run publish:anikoto`. Run `pnpm.cmd run sync:anikoto` first if you need to build the SQLite snapshot. The publish command sends MAL IDs and Sub/Dub counts.
 
 ### Profile
 
@@ -90,7 +90,7 @@ The catalog can describe a series even when there is no playable episode in your
 
 | Location | Responsibility |
 | --- | --- |
-| `src/app` | App Router pages and endpoints for catalog, library, media, accounts, and cron |
+| `src/app` | App Router pages and endpoints for catalog, library, media, accounts, and scheduled sync |
 | `src/components` | Catalog, library, settings, navigation, and playback UI |
 | `src/server/catalog.ts` | AniList and Jikan adapters and the open film metadata |
 | `src/server/catalog-request.ts` | Upstream throttling, timeouts, retry, and in-memory cache |
@@ -128,7 +128,7 @@ The built-in remote provider passes authorized URLs directly to the browser. The
 - `GET` and `PUT /api/store/settings`, `GET /api/store/providers`
 - In local mode, use `PUT` and `DELETE /api/store/providers` for custom sources, `POST /api/store/index` to scan files, and `GET /api/media/{opaqueId}` to play them.
 - In hosted mode, `GET /api/profile` returns the avatar and account email. Use `PUT /api/profile` with a body such as `{ "avatarId": "hitagi" }` to change the avatar, or set `avatarId` to `null` to restore the default.
-- The hosted `GET /api/cron/anikoto-summary` endpoint uses the `CRON_SECRET` bearer token and returns `202` with a `runId` when the sync workflow is queued.
+- The hosted `GET /api/cron/anikoto-summary` endpoint uses the `CRON_SECRET` bearer token and returns `202` with a `runId` when the count sync is queued. It also returns `previewRunId` if the preview refresh is queued.
 
 Data writes require a same-origin request and use JSON for request bodies. Local storage endpoints check loopback, and hosted data endpoints require an authenticated account. Sign-in, password recovery, and account forms submit form data to their `/auth/` routes.
 

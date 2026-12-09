@@ -1,9 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "crons": [
-    {
+  "schedules": {
+    "anikoto-summary": {
       "path": "/api/cron/anikoto-summary",
-      "schedule": "0 19 * * *"
+      "schedule": "0 19 * * *",
+      "requestMethod": "GET"
     }
-  ]
+  }
 }
