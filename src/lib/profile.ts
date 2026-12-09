@@ -6,7 +6,7 @@ export const profileAvatars = [
 ] as const
 
 export type AvatarId = (typeof profileAvatars)[number]["id"]
-export type Profile = { displayName: string; avatarId: AvatarId | null }
+export type Profile = { avatarId: AvatarId | null }
 export const profileAvatarCookie = "afterlight-avatar"
 
 export function isAvatarId(value: unknown): value is AvatarId {

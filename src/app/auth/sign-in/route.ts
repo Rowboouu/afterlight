@@ -1,40 +1,44 @@
-import { createServerClient, type CookieOptions } from "@supabase/ssr"
 import { NextRequest, NextResponse } from "next/server"
+import { loginEmail, loginUsername } from "@/lib/login"
+import { hostedAdmin } from "@/server/hosted/admin"
+import { redirectWithAuth, setAccountPreferenceCookies } from "@/server/hosted/auth"
 import { hostedMode, hostedOrigin, safeNextPath, supabaseConfig } from "@/server/hosted/config"
 import { sameOriginWrite } from "@/server/local-request"
 
 export async function POST(request: NextRequest) {
   const origin = hostedOrigin(request)
-  if (!hostedMode()) return NextResponse.redirect(new URL("/sign-in", origin), 303)
-  if (!sameOriginWrite(request)) return new NextResponse("Same-origin request required.", { status: 403 })
-  const config = supabaseConfig()
-  if (!config) return NextResponse.redirect(new URL("/sign-in?error=configuration", origin), 303)
-  const form = await request.formData()
-  const email = String(form.get("email") ?? "").trim().toLowerCase()
-  const next = safeNextPath(form.get("next"))
   const back = new URL("/sign-in", origin)
-  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    back.searchParams.set("error", "unavailable")
-    return NextResponse.redirect(back, 303)
+  const fail = (error: string) => {
+    back.searchParams.set("error", error)
+    return NextResponse.redirect(back, { status: 303, headers: { "Cache-Control": "private, no-store" } })
   }
-  const sent = new URL("/sign-in?sent=1", origin)
-  let response = NextResponse.redirect(sent, 303)
-  const supabase = createServerClient(config.url, config.key, {
-    cookies: {
-      getAll: () => request.cookies.getAll(),
-      setAll(values: { name: string; value: string; options: CookieOptions }[]) {
-        values.forEach(({ name, value }) => request.cookies.set(name, value))
-        response = NextResponse.redirect(sent, 303)
-        values.forEach(({ name, value, options }) => response.cookies.set(name, value, options))
-      },
-    },
-  })
-  const callback = new URL("/auth/callback", origin)
-  callback.searchParams.set("next", next)
-  const { error } = await supabase.auth.signInWithOtp({
-    email,
-    options: { shouldCreateUser: false, emailRedirectTo: callback.toString() },
-  })
-  if (error) response = NextResponse.redirect(sent, 303)
-  return response
+  if (!hostedMode()) return NextResponse.redirect(back, 303)
+  if (!sameOriginWrite(request) || request.headers.get("origin") !== origin) return new NextResponse("Same-origin request required.", { status: 403 })
+  const config = supabaseConfig()
+  if (!config) return fail("configuration")
+  const form = await request.formData().catch(() => null)
+  const next = safeNextPath(form?.get("next"))
+  const identifier = form?.get("identifier")
+  const password = form?.get("password")
+  if (next !== "/") back.searchParams.set("next", next)
+  if (typeof password !== "string" || !password || password.length > 1024) return fail("credentials")
+  try {
+    let email = loginEmail(identifier)
+    if (!email) {
+      const username = loginUsername(identifier)
+      if (!username) return fail("credentials")
+      const { data, error } = await hostedAdmin().rpc("resolve_login_email", { p_username: username })
+      if (error) return fail("unavailable")
+      email = loginEmail(data)
+      if (!email) return fail("credentials")
+    }
+    const { client, response } = redirectWithAuth(request, new URL(next, origin), config)
+    const { data, error } = await client.auth.signInWithPassword({ email, password })
+    if (error && error.status && error.status >= 500) return fail("unavailable")
+    if (error || !data.user) return fail("credentials")
+    await setAccountPreferenceCookies(response, client, data.user, origin)
+    return response
+  } catch {
+    return fail("unavailable")
+  }
 }

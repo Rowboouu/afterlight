@@ -16,25 +16,45 @@ const token = makeToken(userId)
 const otherToken = makeToken(otherUserId)
 const cookie = makeCookie(token)
 const primaryUser = { id: userId, aud: "authenticated", email: "member@example.test", user_metadata: { retained: true } }
-const otherUser = { id: otherUserId, aud: "authenticated", email: "friend@example.test", user_metadata: {} }
+const otherUser = { id: otherUserId, aud: "authenticated", email: "friend@example.test", user_metadata: { afterlight_profile: { displayName: "Old name", avatarId: "frieren" } } }
 const usersByAuthorization = new Map([[`Bearer ${token}`, primaryUser], [`Bearer ${otherToken}`, otherUser]])
+const usernames = new Map([[userId, "member"]])
 const calls = []
 let app
 let upstream
 let base
 let output = ""
-let verifierCookie
 
 before(async () => {
   upstream = createServer(async (request, response) => {
     const url = new URL(request.url, "http://127.0.0.1")
     const { pathname } = url
     response.setHeader("Content-Type", "application/json")
-    if (pathname === "/auth/v1/otp") {
+    if (pathname === "/auth/v1/recover") {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
-      calls.push({ otp: JSON.parse(Buffer.concat(chunks).toString()), redirect: url.searchParams.get("redirect_to") })
+      calls.push({ recovery: JSON.parse(Buffer.concat(chunks).toString()), redirect: url.searchParams.get("redirect_to") })
       return response.end("{}")
+    }
+    if (pathname === "/rest/v1/rpc/resolve_login_email") {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString())
+      calls.push({ loginResolution: body, authorization: request.headers.authorization })
+      const user = [primaryUser, otherUser].find(candidate => usernames.get(candidate.id) === body.p_username)
+      return response.end(JSON.stringify(user?.email ?? null))
+    }
+    if (pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "password") {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString())
+      calls.push({ passwordSignIn: body })
+      if (body.email !== "member@example.test" || body.password !== "fixture-password") {
+        response.statusCode = 400
+        return response.end('{"message":"Invalid login credentials"}')
+      }
+      return response.end(JSON.stringify({ access_token: token, refresh_token: "fixture", expires_at: expiresAt,
+        expires_in: 3_600, token_type: "bearer", user: primaryUser }))
     }
     if (pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "pkce") {
       const chunks = []
@@ -58,9 +78,12 @@ before(async () => {
       if (request.method === "PUT") {
         const chunks = []
         for await (const chunk of request) chunks.push(chunk)
-        const { data } = JSON.parse(Buffer.concat(chunks).toString())
-        calls.push({ updatedProfileMetadata: data })
-        user.user_metadata = { ...user.user_metadata, ...data }
+        const { data, password } = JSON.parse(Buffer.concat(chunks).toString())
+        if (data) {
+          calls.push({ updatedProfileMetadata: data })
+          user.user_metadata = { ...user.user_metadata, ...data }
+        }
+        if (password) calls.push({ updatedPassword: password, userId: user.id })
       }
       return response.end(JSON.stringify(user))
     }
@@ -69,6 +92,20 @@ before(async () => {
       return response.end()
     }
     if (pathname === "/rest/v1/settings") return response.end('[{"value_json":{"theme":"light"}}]')
+    if (pathname === "/rest/v1/account_usernames") {
+      if (request.method === "GET") {
+        const username = usernames.get(user.id)
+        return response.end(JSON.stringify(username ? [{ username }] : []))
+      }
+      if (request.method === "POST" || request.method === "PATCH") {
+        const chunks = []
+        for await (const chunk of request) chunks.push(chunk)
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null
+        calls.push({ table: "account_usernames", method: request.method, filter: url.searchParams.get("user_id"), body })
+        if (body?.user_id === user.id) usernames.set(user.id, body.username)
+        return response.end(JSON.stringify(body ? [body] : []))
+      }
+    }
     if (pathname === "/rest/v1/library_entries" || pathname === "/rest/v1/progress") {
       let body = null
       if (request.method === "POST" || request.method === "PATCH") {
@@ -95,6 +132,7 @@ before(async () => {
       ...process.env, AFTERLIGHT_MODE: "hosted", VERCEL: "0", NEXT_TELEMETRY_DISABLED: "1",
       NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${upstream.address().port}`,
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "fixture-key",
+      SUPABASE_SECRET_KEY: "fixture-service-key",
     },
   })
   app.stdout.on("data", data => { output += data })
@@ -128,30 +166,71 @@ test("hosted pages and APIs require a session", async () => {
   assert.equal((await fetch(base + "/api/store/library")).status, 401)
 })
 
-test("hosted sign-in requests allow only provisioned accounts and contain redirects", async () => {
+test("hosted password sign-in resolves usernames and preserves only safe redirects", async () => {
+  const failed = await fetch(base + "/auth/sign-in", {
+    method: "POST", redirect: "manual", headers: { Origin: base },
+    body: new URLSearchParams({ identifier: "unknown", password: "wrong", next: "/library" }),
+  })
+  assert.equal(failed.status, 303)
+  const failedLocation = new URL(failed.headers.get("location"), base)
+  assert.equal(failedLocation.pathname, "/sign-in")
+  assert.equal(failedLocation.searchParams.get("error"), "credentials")
+  assert.equal(failedLocation.searchParams.get("next"), "/library")
   const response = await fetch(base + "/auth/sign-in", {
     method: "POST", redirect: "manual", headers: { Origin: base },
-    body: new URLSearchParams({ email: "member@example.test", next: "/a/..//outside.example" }),
+    body: new URLSearchParams({ identifier: "  MEMBER  ", password: "fixture-password", next: "/profile" }),
   })
   assert.equal(response.status, 303)
-  const request = calls.find(value => value.otp)
-  assert.equal(request?.otp.create_user, false)
+  assert.equal(response.headers.get("location"), base + "/profile")
+  assert.ok(calls.some(value => value.loginResolution?.p_username === "member"
+    && value.authorization === "Bearer fixture-service-key"))
+  assert.ok(calls.some(value => value.passwordSignIn?.email === "member@example.test"
+    && value.passwordSignIn?.password === "fixture-password"))
+  assert.ok(response.headers.getSetCookie().some(value => value.startsWith("sb-127-auth-token=base64-")))
+  assert.ok(response.headers.getSetCookie().some(value => value.startsWith("theme=light;")))
+  assert.ok(response.headers.getSetCookie().some(value => value.startsWith("afterlight-avatar=")))
+  const emailSignIn = await fetch(base + "/auth/sign-in", {
+    method: "POST", redirect: "manual", headers: { Origin: base },
+    body: new URLSearchParams({ identifier: "MEMBER@example.test", password: "fixture-password", next: "/a/..//outside.example" }),
+  })
+  assert.equal(emailSignIn.status, 303)
+  assert.equal(emailSignIn.headers.get("location"), base + "/")
+})
+
+test("password recovery redirects to a generic sent state with a safe recovery destination", async () => {
+  const response = await fetch(base + "/auth/password-reset", {
+    method: "POST", redirect: "manual", headers: { Origin: base },
+    body: new URLSearchParams({ email: "member@example.test", next: "https://outside.example" }),
+  })
+  assert.equal(response.status, 303)
+  assert.equal(response.headers.get("location"), base + "/forgot-password?sent=1")
+  const request = calls.find(value => value.recovery)
+  assert.equal(request?.recovery.email, "member@example.test")
   const callback = new URL(request.redirect)
   assert.equal(callback.origin, base)
   assert.equal(callback.pathname, "/auth/callback")
-  assert.equal(callback.searchParams.get("next"), "/")
-  verifierCookie = response.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token-code-verifier="))?.split(";")[0]
+  assert.equal(callback.searchParams.get("next"), "/account/security?recovery=1")
+  const verifierCookie = response.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token-code-verifier="))?.split(";")[0]
   assert.ok(verifierCookie)
-})
-
-test("the callback exchanges a PKCE code and sets a session on the same origin", async () => {
-  const response = await fetch(base + "/auth/callback?code=fixture-code&next=%2Flibrary", {
+  callback.searchParams.set("code", "fixture-code")
+  const completed = await fetch(callback, {
     redirect: "manual", headers: { Cookie: verifierCookie },
   })
-  assert.equal(response.status, 307)
-  assert.equal(response.headers.get("location"), base + "/library")
-  assert.ok(response.headers.getSetCookie().some(value => value.startsWith("sb-127-auth-token=base64-")))
-  assert.ok(response.headers.getSetCookie().some(value => value.startsWith("theme=light;")))
+  assert.equal(completed.status, 307)
+  assert.equal(completed.headers.get("location"), base + "/profile?recovery=1#password")
+  const sessionCookie = completed.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token=base64-"))?.split(";")[0]
+  assert.ok(sessionCookie)
+  const page = await fetch(completed.headers.get("location"), { headers: { Cookie: sessionCookie } })
+  assert.equal(page.status, 200)
+  assert.match(await page.text(), /id="password"/)
+  const setPassword = async (confirmPassword, origin = base) => fetch(base + "/auth/account", {
+    method: "POST", redirect: "manual", headers: { Cookie: sessionCookie, Origin: origin },
+    body: new URLSearchParams({ intent: "password", recovery: "1", password: "new-fixture-password", confirmPassword }),
+  })
+  assert.equal((await setPassword("new-fixture-password", "https://outside.example")).status, 403)
+  assert.equal((await setPassword("different-password")).headers.get("location"), base + "/profile?error=mismatch&recovery=1#password")
+  assert.equal((await setPassword("new-fixture-password")).headers.get("location"), base + "/profile?saved=password#password")
+  assert.deepEqual(calls.filter(value => value.updatedPassword), [{ updatedPassword: "new-fixture-password", userId }])
 })
 
 test("hosted library queries use the verified account and block foreign-origin writes", async () => {
@@ -184,7 +263,29 @@ test("hosted started progress writes are scoped to the verified account", async 
     && call.animeFilter === "eq.-1" && call.episodeFilter === "eq.1"))
 })
 
-test("hosted profiles save only allowed fields to the signed-in account", async () => {
+test("the profile username is the login name", async () => {
+  const change = await fetch(base + "/auth/account", {
+    method: "POST", redirect: "manual", headers: { Origin: base, Cookie: cookie },
+    body: new URLSearchParams({ intent: "username", username: "New_Member" }),
+  })
+  assert.equal(change.headers.get("location"), base + "/profile?saved=username#username")
+  const page = await fetch(change.headers.get("location"), { headers: { Cookie: cookie } })
+  const html = await page.text()
+  assert.match(html, /id="profile-details"/)
+  assert.match(html, /id="username"/)
+  assert.match(html, /id="password"/)
+  assert.match(html, /<input[^>]*(?=[^>]*name="username")(?=[^>]*value="new_member")/)
+  assert.doesNotMatch(html, /Display name/)
+  assert.match(html, /Sign out/)
+  const signIn = identifier => fetch(base + "/auth/sign-in", {
+    method: "POST", redirect: "manual", headers: { Origin: base },
+    body: new URLSearchParams({ identifier, password: "fixture-password", next: "/profile" }),
+  })
+  assert.equal((await signIn("new_member")).headers.get("location"), base + "/profile")
+  assert.match((await signIn("member")).headers.get("location"), /[?&]error=credentials/)
+})
+
+test("hosted profile updates save only the allowed avatar to the signed-in account", async () => {
   const profileUrl = base + "/api/profile"
   const getProfile = async (cookies = cookie) => {
     const response = await fetch(profileUrl, { headers: { Cookie: cookies } })
@@ -193,31 +294,33 @@ test("hosted profiles save only allowed fields to the signed-in account", async 
     return response.json()
   }
   assert.equal((await fetch(profileUrl)).status, 401)
-  assert.deepEqual(await getProfile(), { profile: { displayName: "", avatarId: null }, email: "member@example.test" })
+  assert.deepEqual(await getProfile(), { profile: { avatarId: null }, email: "member@example.test" })
   const update = (data, origin = base) => fetch(profileUrl, {
     method: "PUT", headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
     body: JSON.stringify(data),
   })
-  assert.equal((await update({ displayName: "Afterlight", avatarId: "hitagi" }, "https://outside.example")).status, 403)
-  assert.equal((await update({ displayName: "Afterlight", avatarId: "https://outside.example/image.png" })).status, 400)
-  assert.equal((await update({ displayName: "Afterlight", avatarId: "hitagi", role: "admin" })).status, 400)
-  assert.equal((await update({ displayName: "x".repeat(2100), avatarId: null })).status, 413)
-  const saved = await update({ displayName: "  Afterlight  ", avatarId: "hitagi" })
+  assert.equal((await update({ avatarId: "hitagi" }, "https://outside.example")).status, 403)
+  assert.equal((await update({ avatarId: "https://outside.example/image.png" })).status, 400)
+  assert.equal((await update({ avatarId: "hitagi", displayName: "Afterlight" })).status, 400)
+  assert.equal((await update({ avatarId: "hitagi", role: "admin" })).status, 400)
+  assert.equal((await update({ avatarId: "x".repeat(2100) })).status, 413)
+  const saved = await update({ avatarId: "hitagi" })
   assert.equal(saved.status, 200, await saved.clone().text())
   assert.ok(saved.headers.getSetCookie().some(value => value.startsWith("afterlight-avatar=hitagi;") && value.includes("HttpOnly")))
   assert.deepEqual(calls.filter(call => call.updatedProfileMetadata), [
-    { updatedProfileMetadata: { afterlight_profile: { displayName: "Afterlight", avatarId: "hitagi" } } },
+    { updatedProfileMetadata: { afterlight_profile: { avatarId: "hitagi" } } },
   ])
   assert.equal(primaryUser.user_metadata.retained, true)
-  assert.deepEqual(await getProfile(), { profile: { displayName: "Afterlight", avatarId: "hitagi" }, email: "member@example.test" })
-  assert.deepEqual(await getProfile(makeCookie(otherToken)), { profile: { displayName: "", avatarId: null }, email: "friend@example.test" })
+  assert.deepEqual(await getProfile(), { profile: { avatarId: "hitagi" }, email: "member@example.test" })
+  assert.deepEqual(await getProfile(makeCookie(otherToken)), { profile: { avatarId: "frieren" }, email: "friend@example.test" })
   const page = await fetch(base + "/profile", { headers: { Cookie: cookie + "; afterlight-avatar=hitagi" } })
-  assert.match(await page.text(), /<img[^>]+src="\/avatars\/hitagi\.webp"/)
-  const reset = await update({ displayName: "", avatarId: null })
+  const profilePage = await page.text()
+  assert.match(profilePage, /<img[^>]+src="\/avatars\/hitagi\.webp"/)
+  const reset = await update({ avatarId: null })
   assert.equal(reset.status, 200)
   const resetCookie = reset.headers.getSetCookie().find(value => value.startsWith("afterlight-avatar=;"))
   assert.match(resetCookie ?? "", /Expires=Thu, 01 Jan 1970/i)
-  assert.deepEqual(await getProfile(), { profile: { displayName: "", avatarId: null }, email: "member@example.test" })
+  assert.deepEqual(await getProfile(), { profile: { avatarId: null }, email: "member@example.test" })
   const signOut = await fetch(base + "/auth/sign-out", {
     method: "POST", headers: { Cookie: cookie + "; afterlight-avatar=hitagi", Origin: base }, redirect: "manual",
   })

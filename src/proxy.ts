@@ -9,7 +9,7 @@ export async function proxy(request: NextRequest) {
   if (pathname === "/api/cron/anikoto-summary") return NextResponse.next()
   const origin = hostedOrigin(request)
   const isApi = pathname.startsWith("/api/")
-  const isAuthPath = pathname === "/sign-in" || pathname.startsWith("/auth/")
+  const isAuthPath = pathname === "/sign-in" || pathname === "/forgot-password" || pathname.startsWith("/auth/")
   const config = supabaseConfig()
   if (!config) {
     if (isApi) return NextResponse.json({ error: "Hosted authentication is not configured." }, { status: 503, headers: { "Cache-Control": "no-store" } })

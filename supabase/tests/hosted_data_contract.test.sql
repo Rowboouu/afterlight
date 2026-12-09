@@ -1,10 +1,11 @@
 -- Run with Supabase's pgTAP harness (supabase test db).
 begin;
-select plan(22);
+select plan(29);
 
 select has_table('public', 'library_entries');
 select has_table('public', 'progress');
 select has_table('public', 'settings');
+select has_table('public', 'account_usernames');
 select has_table('public', 'anikoto_summary_snapshot');
 select has_table('public', 'anikoto_verified_counts');
 select has_table('public', 'anikoto_cache');
@@ -14,6 +15,13 @@ select has_table('public', 'anikoto_sync_control');
 select ok((select relrowsecurity from pg_class where oid = 'public.library_entries'::regclass), 'library RLS enabled');
 select ok((select relrowsecurity from pg_class where oid = 'public.progress'::regclass), 'progress RLS enabled');
 select ok((select relrowsecurity from pg_class where oid = 'public.settings'::regclass), 'settings RLS enabled');
+select ok((select relrowsecurity from pg_class where oid = 'public.account_usernames'::regclass), 'account usernames RLS enabled');
+select ok(has_table_privilege('authenticated', 'public.account_usernames', 'select,insert,update'), 'authenticated can select, insert, and update usernames');
+select ok(not has_table_privilege('authenticated', 'public.account_usernames', 'delete'), 'authenticated cannot delete username mappings');
+select ok(not has_table_privilege('anon', 'public.account_usernames', 'select'), 'anonymous cannot read username mappings');
+select ok(has_function_privilege('service_role', 'public.resolve_login_email(text)', 'execute'), 'service role can resolve login email');
+select ok(not has_function_privilege('authenticated', 'public.resolve_login_email(text)', 'execute'), 'authenticated cannot resolve login email');
+select ok(not has_function_privilege('anon', 'public.resolve_login_email(text)', 'execute'), 'anonymous cannot resolve login email');
 select ok((select relrowsecurity from pg_class where oid = 'public.anikoto_cache'::regclass), 'shared cache RLS enabled');
 select ok(not has_table_privilege('authenticated', 'public.anikoto_cache', 'select'), 'authenticated cannot read shared cache directly');
 select ok(has_function_privilege('authenticated', 'public.update_library_entry(bigint,jsonb,text,boolean,boolean,bigint)', 'execute'), 'authenticated can call user library RPC');

@@ -1,6 +1,6 @@
 # Afterlight
 
-Afterlight is an anime catalog and video library. AniList supplies catalog metadata, with Jikan as a fallback. The local app binds to `127.0.0.1` and uses SQLite for your library, history, preferences, and media mappings. Hosted mode uses Supabase for invite-only accounts and shared episode counts.
+Afterlight is an anime catalog and video library. AniList supplies catalog metadata, with Jikan as a fallback. The local app binds to `127.0.0.1` and uses SQLite for your library, history, preferences, media mappings, and episode counts. On Vercel, the same Next.js app uses Supabase for invite-only accounts, each account's library and preferences, and shared episode counts.
 
 ## Install on Windows
 
@@ -23,7 +23,7 @@ pnpm.cmd start
 
 The database defaults to `data/anime.sqlite`. To set a different location, copy `.env.example` to `.env.local` and uncomment and edit `ANIME_DB_PATH`. Keep a backup of the database with the app stopped. Use `pnpm.cmd run dev --port 3001` or `pnpm.cmd start --port 3001` if port 3000 is occupied.
 
-## Hosted preview on Vercel
+## Hosted mode on Vercel
 
 1. Create a Supabase project. From the repository root, use the pinned CLI to apply the migrations and record their history. The migration policies make each account's library, progress, and preferences private.
 
@@ -36,14 +36,15 @@ The database defaults to `data/anime.sqlite`. To set a different location, copy 
    ```
 
 2. Import the repository into a personal Vercel project using the Next.js preset and Node.js 24. Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and the server-only `SUPABASE_SECRET_KEY` for the environment you deploy. Vercel automatically selects hosted mode. To test hosted mode on a PC, set `AFTERLIGHT_MODE=hosted` and the same Supabase variables in `.env.local`.
-3. In Supabase Authentication, keep email sign-in enabled, disable public sign-ups, and add the invited email addresses as confirmed users under **Users**. Use the **Magic Link** template with `{{ .ConfirmationURL }}`. Set **Site URL** to the deployed origin and add its `/auth/callback` URL to **Redirect URLs**. Add the local callback URL if you're testing on a PC. Open the link in the same browser that requested it. Supabase's default mail service only delivers to project team addresses, so configure custom SMTP before inviting friends. [Passwordless sign-in](https://supabase.com/docs/guides/auth/auth-email-passwordless) · [Custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
-4. With the Supabase variables set locally, run `pnpm.cmd run publish:anikoto` to copy the latest SQLite episode-count snapshot to Supabase. If there is no snapshot yet, run `pnpm.cmd run sync:anikoto` first. The publish command sends MAL IDs and Sub/Dub counts.
+3. In Supabase Authentication, keep email sign-in enabled, disable public sign-ups, and add the invited email addresses as confirmed users under **Users**. Keep **Site URL** set to your production origin. Users can sign in with a username or email plus a password. An existing user can set a password from **Profile → Password** while signed in, or use **Forgot password?** to get a setup link. [Password sign-in](https://supabase.com/docs/guides/auth/passwords)
 
-The hosted preview starts with empty personal libraries and uses the built-in web providers. Local media folders and manually configured sources are available in local mode. The daily Windows task continues to update SQLite. Run the publish command to refresh the hosted snapshot during a preview.
+   For password recovery, use the **Reset Password** template with `{{ .ConfirmationURL }}`. Add your production origin followed by `/auth/callback?next=%2Faccount%2Fsecurity%3Frecovery%3D1` to **Redirect URLs**. For local recovery, add the same callback on your local origin or use `http://127.0.0.1:3000/**` if that's the address you open. Open the link in the browser that requested it. Ordinary password sign-in works locally in hosted mode without an email redirect. Supabase's default mail service delivers only to project team addresses, so configure custom SMTP for recovery emails to friends. [Redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls) · [Custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
+
+For an existing deployment, apply pending migrations with `pnpm.cmd supabase db push --remote` before deploying the matching code. New hosted accounts start with empty libraries. Local media folders, custom streaming sources, and personal data saved in SQLite are available in local mode.
 
 ### Daily hosted episode-count sync
 
-1. Apply the latest migration with `pnpm.cmd supabase db push --remote`. The cron migration adds a lease so duplicate deliveries cannot overlap or publish a partial snapshot.
+1. Apply the Supabase migrations from the hosted setup. The cron migration uses a lease to prevent concurrent syncs from publishing over each other.
 2. In Vercel, set `CRON_SECRET` in the **Production** environment along with the Supabase variables above. Generate a random value locally with the following command and paste it directly into Vercel.
 
    ```powershell
@@ -51,20 +52,24 @@ The hosted preview starts with empty personal libraries and uses the built-in we
    ```
 
 3. Deploy the Git commit containing `vercel.json` to **Production**. Vercel registers `/api/cron/anikoto-summary` at `0 19 * * *` UTC, which is 3:00 a.m. Asia/Manila. On Hobby it can start any time in the scheduled hour. The schedule applies to Production. [Vercel cron configuration](https://vercel.com/docs/schedules/cron-jobs) · [Hobby timing](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing)
-4. Open the project's **Cron Jobs** page in Vercel and use **Run** to test. The endpoint returns a workflow run ID when queued. Check the resulting run in **Workflows**. Once it finishes, `anikoto_sync_control` in Supabase will have a fresh `cloud_cron` timestamp. The `summary` timestamp tracks the snapshot used on Home. [Running and monitoring Vercel cron jobs](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs)
+4. Open the project's **Cron Jobs** page in Vercel and use **Run** to test. The endpoint returns a workflow run ID when queued. Check the run's result in **Workflows**. A run that publishes a snapshot updates the `cloud_cron` timestamp in Supabase's `anikoto_sync_control` table. The `summary` timestamp tracks the snapshot used on Home. [Running and monitoring Vercel cron jobs](https://vercel.com/docs/schedules/cron-jobs/manage-cron-jobs)
 
 The workflow downloads the feed one page at a time, shares the site's Anikoto request limit, and publishes the refreshed snapshot only after every page passes validation. If a page fails, Home keeps the last complete snapshot. [Vercel Workflow](https://vercel.com/workflows)
 
-Signed-in users can open **Profile** from the header to set a display name and choose a bundled avatar. Supabase saves the name and avatar ID in the user's account metadata. Portraits come from AniList. [Hitagi Senjougahara](https://anilist.co/character/22037) · [Frieren](https://anilist.co/character/176754) · [Spike Spiegel](https://anilist.co/character/1) · [Satoru Gojo](https://anilist.co/character/127691)
+To seed Supabase before the first cron run or publish a fresh local snapshot manually, set the Supabase variables locally and run `pnpm.cmd run publish:anikoto`. Run `pnpm.cmd run sync:anikoto` first if you need to build the SQLite snapshot. The publish command sends MAL IDs and Sub/Dub counts.
+
+### Profile
+
+Open **Profile** from the header to set your username, choose a bundled avatar, or update your password. Your username is also your profile name. It must be unique and use 3–30 letters, numbers, or underscores. Usernames are saved in lowercase. The migration preserves existing usernames and carries over former display names when they meet the rules and are unambiguous and available. Portraits come from AniList. [Hitagi Senjougahara](https://anilist.co/character/22037) · [Frieren](https://anilist.co/character/176754) · [Spike Spiegel](https://anilist.co/character/1) · [Satoru Gojo](https://anilist.co/character/127691)
 
 ## Add something to watch
 
 - **Open film.** Use the **Open film** link in the footer to try *Big Buck Bunny*. The film, poster, and still are © 2008 Blender Foundation / www.bigbuckbunny.org. [Project and CC BY 3.0 license](https://peach.blender.org/about/), [poster](https://commons.wikimedia.org/wiki/File:Big_buck_bunny_poster_big.jpg), [still](https://commons.wikimedia.org/wiki/File:BBB-Bunny.png).
 - **Public-domain anime.** Browse *Namakura Gatana* and *Taro's Train* from the catalog. Afterlight checks the two film files and their public-domain status through the Commons [Imageinfo API](https://www.mediawiki.org/wiki/API:Imageinfo). See the [Namakura Gatana film file](https://commons.wikimedia.org/wiki/File:Kouichi_Jun%27ichi_-_Namakura_Gatana_(1917)_-_4-minute_restored_version.webm) and [Taro's Train film file](https://commons.wikimedia.org/wiki/File:Tar%C3%B4-san_no_kisha_(1929).webm). Commons availability and file formats can vary.
-- **Local files.** In **Settings → Local media**, enter an absolute folder path such as `D:\Anime`. Index a single-title directory using its AniList ID, or label folders in a mixed directory using `[anilist-101922]` and episodes using `E01`, `S01E01`, or `Episode 01`. Keep each AniList season in its own tagged folder. Open the anime details page to see its playable episodes.
-- **Authorized streams.** In **Settings → Streaming sources**, enter the anime ID, episode number, and direct HLS or MP4 URL. Optional fields store language, subtitles, quality, and intro or outro ranges. For cross-origin HLS, the source must allow browser requests for the playlist, segments, and encryption keys. Use URLs that are authorized for your use and need no private headers or credentials.
+- **Local files.** In **Settings → Local library**, enter an absolute folder path such as `D:\Anime`. Index a single-title directory using its AniList ID, or label folders in a mixed directory using `[anilist-101922]` and episodes using `E01`, `S01E01`, or `Episode 01`. Keep each AniList season in its own tagged folder. Open the anime details page to see its playable episodes.
+- **Authorized streams.** In local mode, go to **Settings → Streaming sources** to add a source with its anime ID, episode number, and display name. Use a direct HLS, MP4, or WebM URL, or a YouTube video URL. Optional fields store language, subtitles, quality, and intro or outro ranges. For cross-origin HLS, the source must allow browser requests for the playlist, segments, and encryption keys. Use URLs that are authorized for your use and need no private headers or credentials.
 - **Official full episodes.** Open a supported title from the catalog and pick an episode to find licensed uploads. For example, the episode at [Muse Philippines on YouTube](https://www.youtube.com/watch?v=3wZaEo85M_g) plays in the native YouTube player. Playback is free and does not need an API key. YouTube may show publisher ads, and availability can vary by region.
-- **Automatic Anikoto lookup.** When you open a title, Afterlight searches Anikoto by title and confirms the matching MyAnimeList ID before listing the provider’s episodes. Coverage follows Anikoto’s catalog. Anikoto sources use MegaPlay inside the watch page, with available subbed and dubbed streams in the **Source** menu. Pressing Afterlight’s play button adds the episode to watch history. MegaPlay controls playback, so the history entry links back to the episode without a resume timestamp. [Anikoto API](https://anikotoapi.site/).
+- **Automatic Anikoto lookup.** When Afterlight needs a new Anikoto match, it searches by title and confirms the MyAnimeList ID before using the provider's episodes. Coverage follows Anikoto's catalog. Available **Sub** and **Dub** source buttons appear beneath the player. Pressing Afterlight's play button for a MegaPlay source adds the episode to watch history. The history entry links back to the episode without a resume timestamp. [Anikoto API](https://anikotoapi.site/).
 
 The catalog can describe a series even when there is no playable episode in your collection. Change playback preferences in **Settings**. Use **My library** to manage saved titles, favorites, and history.
 
@@ -72,7 +77,7 @@ The catalog can describe a series even when there is no playable episode in your
 
 | Location | Responsibility |
 | --- | --- |
-| `src/app` | App Router pages and catalog, library, index, and media endpoints |
+| `src/app` | App Router pages and endpoints for catalog, library, media, accounts, and cron |
 | `src/components` | Catalog, library, settings, navigation, and playback UI |
 | `src/server/catalog.ts` | AniList and Jikan adapters and the open film metadata |
 | `src/server/catalog-request.ts` | Upstream throttling, timeouts, retry, and in-memory cache |
@@ -91,13 +96,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\register-anikoto-task.ps1
 
 Choose another local time with `-DailyTime 'HH:mm'`. The task runs as your logged-in Windows user, uses the same `.env` and `.env.local` settings as the CLI, and skips overlapping runs. Remove it with `Unregister-ScheduledTask -TaskName 'Afterlight Anikoto Summary Sync'`. To seed or refresh counts immediately, run `pnpm.cmd run sync:anikoto`. Pass `--force` to bypass the 23-hour freshness window. The sync paces requests against a shared upstream limit and keeps the previous snapshot if any page fails or the catalog changes during pagination.
 
-Home reads Sub and Dub counts from SQLite. A successful series lookup counts distinct episodes with validated Sub or Dub links and saves those counts separately under the MyAnimeList ID. Checked counts take priority on Home. If the feed counts change after a title was checked, the details page refreshes its episode list when opened. Watching can still use a recent cached list during a refresh. The expected episode total comes from the catalog.
+Home reads Sub and Dub counts from SQLite in local mode and from Supabase in hosted mode. A successful series lookup counts distinct episodes with validated Sub or Dub links and saves those counts separately under the MyAnimeList ID. Checked counts take priority on Home. If the feed counts change after a title was checked, the details page refreshes its episode list when opened. Watching can still use a recent cached list during a refresh. The expected episode total comes from the catalog.
 
 ### Add a provider
 
 Implement `VideoProvider` from `src/server/providers/types.ts` and register it in `src/server/providers/index.ts`. Providers identify matching anime, enumerate available episodes, resolve ordered sources, and report health. Return `Source` records from `src/lib/contracts.ts` with a stable ID, provider ID, label, URL, and media type. Quality, audio language, subtitles, and optional time segments use the same contract for every provider. Ranges are seconds from the start of the episode. Use an opaque same-origin URL for local media or an authorized browser-playable URL for remote media. Contain secrets in server-side configuration.
 
-The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local provider limits reads to indexed files within the currently configured root and rechecks real paths before serving ranges. The Commons provider resolves public-domain Japanese animation files through Wikimedia Commons. At most five selectable sources are returned for an episode. Keep the app bound to loopback.
+The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local provider limits reads to indexed files within the currently configured root and rechecks real paths before serving ranges. The Commons provider resolves public-domain Japanese animation files through Wikimedia Commons. At most five selectable sources are returned for an episode. The local server binds to loopback.
 
 ### API
 
@@ -105,12 +110,14 @@ The built-in remote provider passes authorized URLs directly to the browser. The
 - `GET /api/availability?ids=1:1,97940:9253` for up to six AniList:MyAnimeList ID pairs (bare AniList IDs are also accepted)
 - `GET` and `PUT /api/store/library`, `GET` and `DELETE /api/store/history`
 - `GET /api/store/progress?animeId=…&episode=…`, `PUT /api/store/progress`
-- `GET /api/store/watch?animeId=…&episode=…` for the watch page payload
+- `GET /api/store/watch?animeId=…&episode=…` for the watch page payload. Use `includeEpisodes=0` when the episode list is already loaded.
 - `GET /api/store/episodes?animeId=…`, `GET /api/store/sources?animeId=…&episode=…`
-- `GET` and `PUT /api/store/settings`, `GET`, `PUT`, and `DELETE /api/store/providers`
-- `POST /api/store/index`, `GET /api/media/{opaqueId}`
+- `GET` and `PUT /api/store/settings`, `GET /api/store/providers`
+- In local mode, use `PUT` and `DELETE /api/store/providers` for custom sources, `POST /api/store/index` to scan files, and `GET /api/media/{opaqueId}` to play them.
+- In hosted mode, `GET /api/profile` returns the avatar and account email. Use `PUT /api/profile` with a body such as `{ "avatarId": "hitagi" }` to change the avatar, or set `avatarId` to `null` to restore the default.
+- The hosted `GET /api/cron/anikoto-summary` endpoint uses the `CRON_SECRET` bearer token and returns `202` with a `runId` when the sync workflow is queued.
 
-Writes require a same-origin request. Local mode checks loopback, and hosted mode requires an authenticated account. Send JSON for requests with a body.
+Data writes require a same-origin request and use JSON for request bodies. Local storage endpoints check loopback, and hosted data endpoints require an authenticated account. Sign-in, password recovery, and account forms submit form data to their `/auth/` routes.
 
 ## Checks
 
@@ -130,4 +137,4 @@ pnpm.cmd test
 | Empty or temporarily unavailable catalog | Check whether AniList and Jikan are reachable. Rate-limited requests recover after the upstream cooldown. |
 | Indexed files do not appear | Check the AniList ID and episode pattern. Review unmatched file names in Settings and re-index after changes. |
 | Video fails to play | Confirm the browser supports its codecs. H.264 video with AAC audio in MP4 is a broadly supported local format. Also check whether a stream URL expired or its server blocks cross-origin playback. |
-| Progress appears stale | Confirm SQLite is writable and allow a few seconds for automatic saving, or pause before closing the page. |
+| Progress appears stale | Allow a few seconds for automatic saving, or pause before closing the page. Check that SQLite is writable in local mode or that you're signed in to the expected Supabase account in hosted mode. MegaPlay can record an episode in history without a resume timestamp. |

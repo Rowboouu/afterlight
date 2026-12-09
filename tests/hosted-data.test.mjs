@@ -13,15 +13,26 @@ before(async () => {
     create role authenticated;
     create role service_role bypassrls;
     create schema auth;
-    create table auth.users (id uuid primary key);
+    create table auth.users (id uuid primary key, email text not null, raw_user_meta_data jsonb not null default '{}'::jsonb);
     create function auth.uid() returns uuid language sql stable
       as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
     grant usage on schema auth to authenticated;
-    insert into auth.users values ('${alice}'), ('${bob}');
+    insert into auth.users (id, email, raw_user_meta_data) values
+      ('${alice}', 'alice@example.test', '{"afterlight_profile":{"displayName":"LegacyAlice"}}'),
+      ('${bob}', 'bob@example.test', '{"afterlight_profile":{"displayName":"Bob_2"}}'),
+      ('00000000-0000-0000-0000-000000000003', 'carol@example.test', '{"afterlight_profile":{"displayName":" Shared "}}'),
+      ('00000000-0000-0000-0000-000000000004', 'dave@example.test', '{"afterlight_profile":{"displayName":"shared"}}'),
+      ('00000000-0000-0000-0000-000000000005', 'eve@example.test', '{"afterlight_profile":{"displayName":"a-b"}}'),
+      ('00000000-0000-0000-0000-000000000006', 'frank@example.test', '{"afterlight_profile":{"displayName":"XY"}}'),
+      ('00000000-0000-0000-0000-000000000007', 'grace@example.test', '{"afterlight_profile":{"displayName":"LegacyGrace"}}'),
+      ('00000000-0000-0000-0000-000000000008', 'heidi@example.test', '{"afterlight_profile":{"displayName":" Valid_3 "}}'),
+      ('00000000-0000-0000-0000-000000000009', 'ivan@example.test', '{"afterlight_profile":{"displayName":"Reserved_1"}}'),
+      ('00000000-0000-0000-0000-000000000010', 'judy@example.test', '{"afterlight_profile":{"displayName":12345}}');
   `)
-  for (const migration of ["202612090001_hosted_user_data.sql", "202612090002_replace_anikoto_summary.sql", "202612090003_hosted_anikoto_cron.sql"]) {
+  for (const migration of ["202612090001_hosted_user_data.sql", "202612090002_replace_anikoto_summary.sql", "202612090003_hosted_anikoto_cron.sql", "202612090004_account_usernames.sql"]) {
     await db.exec(await readFile(new URL(`../supabase/migrations/${migration}`, import.meta.url), "utf8"))
   }
+  await db.exec("insert into public.account_usernames values ('00000000-0000-0000-0000-000000000007', 'already_set'), ('00000000-0000-0000-0000-000000000009', 'reserved_1')")
 })
 
 after(() => db.close())
@@ -35,6 +46,47 @@ async function asUser(id, exercise) {
     await db.exec("reset role")
   }
 }
+
+test("usernames are unique and scoped to the current account, with private email lookups", async () => {
+  await asUser(alice, async () => {
+    await db.query("insert into account_usernames values ($1, 'alice_1')", [alice])
+    await assert.rejects(db.query("select resolve_login_email('alice_1')"), { code: "42501" })
+  })
+  await asUser(bob, async () => {
+    assert.deepEqual((await db.query("select * from account_usernames")).rows, [])
+    await assert.rejects(db.query("insert into account_usernames values ($1, 'alice_1')", [bob]), { code: "23505" })
+    await assert.rejects(db.query("insert into account_usernames values ($1, 'Bob')", [bob]), { code: "23514" })
+    await assert.rejects(db.query("insert into account_usernames values ($1, 'stolen') on conflict (user_id) do update set username = excluded.username", [alice]), { code: "42501" })
+  })
+  await db.exec("set role service_role")
+  try {
+    assert.deepEqual((await db.query("select resolve_login_email('alice_1') as email, resolve_login_email('unknown') as missing")).rows,
+      [{ email: "alice@example.test", missing: null }])
+  } finally {
+    await db.exec("reset role")
+  }
+})
+
+test("legacy profile names backfill only when canonical, available, and unambiguous", async () => {
+  await db.exec(await readFile(new URL("../supabase/migrations/202612090005_unify_profile_names.sql", import.meta.url), "utf8"))
+  assert.deepEqual((await db.query("select user_id, username from account_usernames order by user_id")).rows, [
+    { user_id: alice, username: "alice_1" },
+    { user_id: bob, username: "bob_2" },
+    { user_id: "00000000-0000-0000-0000-000000000007", username: "already_set" },
+    { user_id: "00000000-0000-0000-0000-000000000008", username: "valid_3" },
+    { user_id: "00000000-0000-0000-0000-000000000009", username: "reserved_1" },
+  ])
+  await db.exec(await readFile(new URL("../supabase/migrations/202612090005_unify_profile_names.sql", import.meta.url), "utf8"))
+  assert.deepEqual((await db.query("select user_id, username from account_usernames order by user_id")).rows, [
+    { user_id: alice, username: "alice_1" },
+    { user_id: bob, username: "bob_2" },
+    { user_id: "00000000-0000-0000-0000-000000000007", username: "already_set" },
+    { user_id: "00000000-0000-0000-0000-000000000008", username: "valid_3" },
+    { user_id: "00000000-0000-0000-0000-000000000009", username: "reserved_1" },
+  ])
+  assert.deepEqual((await db.query("select raw_user_meta_data from auth.users where id = $1", [alice])).rows[0].raw_user_meta_data,
+    { afterlight_profile: { displayName: "LegacyAlice" } })
+})
 
 test("each account can change only its own library, progress and settings", async () => {
   await asUser(alice, async () => {
