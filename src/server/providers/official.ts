@@ -18,6 +18,12 @@ const titles = [
 
 const findTitle = (id: number) => titles.find(title => title.id === id || title.malId + 1_000_000_000 === id)
 
+export function officialEpisodeArtwork(animeId: number): Record<number, string> {
+  return Object.fromEntries((findTitle(animeId)?.episodes ?? []).map(episode => [
+    episode.number, `https://i.ytimg.com/vi/${episode.videoId}/mqdefault.jpg`,
+  ]))
+}
+
 export const officialProvider: VideoProvider = {
   id: "official",
   label: "Official YouTube",

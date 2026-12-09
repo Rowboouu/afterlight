@@ -8,7 +8,7 @@ type Counts = Record<number, EpisodeAudioCounts>
 type ObserveCard = (id: number, malId: number | undefined, node: HTMLElement) => (() => void) | undefined
 const AvailabilityContext = createContext<{ counts: Counts; observe: ObserveCard } | null>(null)
 
-export function useHomeEpisodeAvailability() {
+export function useEpisodeAvailability() {
   return useContext(AvailabilityContext) !== null
 }
 

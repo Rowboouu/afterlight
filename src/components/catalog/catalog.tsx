@@ -4,7 +4,7 @@ import Image from "next/image"
 import Link from "next/link"
 import { Clapperboard, Star } from "lucide-react"
 import type { Item, Progress } from "@/lib/contracts"
-import { AvailabilityLabel, useHomeEpisodeAvailability } from "./episode-availability"
+import { AvailabilityLabel, useEpisodeAvailability } from "./episode-availability"
 import "./catalog.css"
 
 export function titleOf(item: Item) {
@@ -18,7 +18,7 @@ export function yearOf(item: Item) {
 export const scoreOf = (item: Item) => ((item.score ?? 0) / 10).toFixed(1)
 
 export function Poster({ item, progress }: { item: Item; progress?: Progress }) {
-  const showAvailability = useHomeEpisodeAvailability()
+  const showAvailability = useEpisodeAvailability()
   const title = titleOf(item)
   const heading = progress ? `Watch ${title}, episode ${progress.episode}` : `View ${title}`
   const link = progress ? `/watch/${item.id}/${progress.episode}` : `/anime/${item.id}`

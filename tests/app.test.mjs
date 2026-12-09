@@ -78,6 +78,12 @@ globalThis.fetch = async (input, init) => {
     }
     return Response.json({ data: { Media: media } })
   }
+  if (url === "https://api.jikan.moe/v4/anime/1/videos/episodes?page=1") {
+    return Response.json({ data: [
+      { mal_id: 7001, episode: "Episode 1", title: "Asteroid Blues", images: { jpg: { image_url: "https://cdn.myanimelist.net/images/episode/bebop-1.jpg" } } },
+      { mal_id: 9, episode: "Episode 9", title: "Another Episode" },
+    ], pagination: { last_visible_page: 1 } })
+  }
   if (url.startsWith("https://anikototvapi.vercel.app/api/search?keyword=")) {
     appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "search\\n")
     return Response.json({ results: { data: [
@@ -243,7 +249,11 @@ test("automatic Anikoto lookup uses title search then confirms exact MAL ID befo
 
   const page = await req(`/anime/${detail.id}`)
   assert.equal(page.status, 200)
-  assert.ok((await page.text()).includes(`href="/watch/${detail.id}/1"`))
+  const detailHtml = await page.text()
+  assert.ok(detailHtml.includes(`href="/watch/${detail.id}/1"`))
+  assert.ok(detailHtml.includes("catalog-page--wide") && detailHtml.includes("aspect-video"))
+  assert.ok(detailHtml.includes("Asteroid Blues") && detailHtml.includes("bebop-1.jpg"))
+  assert.ok(!detailHtml.includes(`href="/watch/${detail.id}/9"`))
   const episodesResponse = await req(`/api/store/episodes?animeId=${detail.id}`)
   assert.equal(episodesResponse.status, 200)
   assert.deepEqual((await episodesResponse.json()).episodes, [1])

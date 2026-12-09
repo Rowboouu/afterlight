@@ -10,6 +10,8 @@ const config: NextConfig = {
       { protocol: "https", hostname: "s4.anilist.co" },
       { protocol: "https", hostname: "cdn.myanimelist.net" },
       { protocol: "https", hostname: "cdn.anipixcdn.co", port: "", pathname: "/thumbnail/*", search: "" },
+      { protocol: "https", hostname: "img1.ak.crunchyroll.com", port: "", pathname: "/i/**" },
+      { protocol: "https", hostname: "i.ytimg.com", port: "", pathname: "/vi/*/mqdefault.jpg", search: "" },
     ],
   },
   async headers() {

@@ -1,12 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { ArrowLeft, Captions, ChevronLeft, ChevronRight, Maximize2, Mic, Minimize2, PictureInPicture2 } from 'lucide-react';
 import type { AnimeDetail, Item, Progress, Source, Settings } from '@/lib/contracts';
 import { youtubeVideoId } from '@/lib/youtube';
 import YouTubeEpisode from './YouTubeEpisode';
 import { CommunityEpisode } from './CommunityEpisode';
+import { WatchEpisodes } from './WatchEpisodes';
+import { WatchAnimeInfo, WatchSidebar } from './WatchContext';
 import type Artplayer from 'artplayer';
 import type Hls from 'hls.js';
 import './playback.css';
@@ -14,7 +18,7 @@ import './playback.css';
 type WatchResponse = { sources: Source[]; episodes: number[]; settings: Settings; progress: Progress | null };
 type SaveState = 'idle' | 'saved' | 'saving' | 'error';
 
-export default function Playback({ anime, episode, autoplayNext }: { anime: AnimeDetail; episode: number; autoplayNext: boolean }) {
+export default function Playback({ anime, episode }: { anime: AnimeDetail; episode: number }) {
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement>(null);
   const artRef = useRef<Artplayer | null>(null);
@@ -76,6 +80,7 @@ export default function Playback({ anime, episode, autoplayNext }: { anime: Anim
   }, [anime.id, episode]);
 
   const source = sources[selected];
+  const artwork = anime.banner || anime.cover;
   const videoId = source?.type === 'youtube' ? youtubeVideoId(source.url) : undefined;
   const saveAt = useCallback(async (position: number, duration: number) => {
     if (!Number.isFinite(duration) || !Number.isFinite(position) || duration <= 0 || position <= 0) return;
@@ -149,7 +154,8 @@ export default function Playback({ anime, episode, autoplayNext }: { anime: Anim
         },
       } : {};
       const instance = new Artplayer({ container: host, url: source.url, type: source.type === 'hls' ? 'm3u8' : source.type,
-        autoplay: autoplayNext || (settings?.autoplay ?? false), playbackRate: true, setting: true, pip: true, hotkey: false,
+        poster: artwork,
+        autoplay: settings?.autoplay ?? false, playbackRate: true, setting: true, pip: true, hotkey: false,
         fullscreen: true, fullscreenWeb: true, aspectRatio: true, theme: '#ffbd67', customType,
       });
       art = instance;
@@ -180,7 +186,7 @@ export default function Playback({ anime, episode, autoplayNext }: { anime: Anim
       disposed = true;
       hlsRef.current?.destroy(); hlsRef.current = null; art?.destroy(); videoRef.current = null; artRef.current = null;
     };
-  }, [source, autoplayNext, settings?.autoplay, settings?.speed, settings?.quality, settings?.subtitle, saveProgress, failSource]);
+  }, [source, artwork, settings?.autoplay, settings?.speed, settings?.quality, settings?.subtitle, saveProgress, failSource]);
 
   useEffect(() => {
     const player = artRef.current;
@@ -192,7 +198,7 @@ export default function Playback({ anime, episode, autoplayNext }: { anime: Anim
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if ((event.target as HTMLElement)?.closest('input, textarea, select, button, a, [contenteditable=true]')) return;
+      if ((event.target as HTMLElement)?.closest('input, textarea, select, button, a, [role=listbox], [contenteditable=true]')) return;
       const video = videoRef.current;
       if (!video) return;
       if (event.code === 'Space') { event.preventDefault(); if (video.paused) void video.play().catch(() => {}); else video.pause(); }
@@ -205,7 +211,7 @@ export default function Playback({ anime, episode, autoplayNext }: { anime: Anim
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const goEpisode = (num: number, autoplay = false) => { router.push(`/watch/${anime.id}/${num}${autoplay ? '?autoplay=1' : ''}`); };
+  const goEpisode = (num: number) => { router.push(`/watch/${anime.id}/${num}`); };
   const previous = episodes.filter((n) => n < episode).at(-1) ?? null;
   const next = episodes.find((n) => n > episode) ?? null;
   const togglePiP = async () => {
@@ -234,7 +240,7 @@ export default function Playback({ anime, episode, autoplayNext }: { anime: Anim
   };
   useEffect(() => {
     onTimeRef.current = onTime;
-    endedRef.current = () => { if (next && settings?.autoNext) goEpisode(next, true); };
+    endedRef.current = () => { if (next && settings?.autoNext) goEpisode(next); };
     metadataRef.current = () => {
       if (resume && videoRef.current) videoRef.current.currentTime = resume;
       playbackPositionRef.current = null;
@@ -243,46 +249,98 @@ export default function Playback({ anime, episode, autoplayNext }: { anime: Anim
 
   const optionalSkip = showSkip && source ? source[showSkip] : undefined;
   const community = source?.type === 'embed';
+  const nativePlayer = source && !community && !videoId;
   const playerTitle = `${anime.title} · Episode ${episode}`;
+  const grouped = {
+    sub: [] as { source: Source; index: number }[],
+    dub: [] as { source: Source; index: number }[],
+    other: [] as { source: Source; index: number }[],
+  };
+  sources.forEach((item, index) => {
+    const audio = item.audio?.trim().toLowerCase();
+    const group = audio === 'sub' || audio === 'dub' ? audio : 'other';
+    grouped[group].push({ source: item, index });
+  });
+
+  function selectSource(index: number) {
+    if (index === selected) return;
+    setSelected(index);
+    setResume(playbackPositionRef.current);
+    setError('');
+    failedSources.current.clear();
+    setQualityLevels([]);
+    setAudioTracks([]);
+    setQualityLevel(-1);
+    setAudioTrack(-1);
+  }
+
   return (
     <main className={`watch-page${theater ? ' is-theater' : ''}`}>
       <div className="watch-top">
-        <Link href={`/anime/${anime.id}`} className="watch-back">Anime details</Link>
+        <Link href={`/anime/${anime.id}`} aria-label={`Anime details for ${anime.title}`} className="watch-back inline-flex min-w-0 items-center gap-2"><ArrowLeft size={16} className="shrink-0" aria-hidden="true" /><span className="truncate">{anime.title}</span></Link>
         <span className="watch-save" aria-live="polite">{saveState === 'saving' ? 'Saving progress…' : saveState === 'error' ? 'Progress could not be saved' : saveState === 'saved' ? 'Progress saved' : ''}</span>
       </div>
       <div className="watch-grid">
-        <section className="watch-main">
-          <div className="video-frame">
-            {videoId ? <YouTubeEpisode key={source.id} videoId={videoId} title={playerTitle} autoplay={autoplayNext || (settings?.autoplay ?? false)} speed={settings?.speed ?? 1} resume={resume ?? 0} onSave={saveAt} onEnded={() => endedRef.current()} onError={failSource} />
-              : community ? <CommunityEpisode key={source.id} url={source.url} title={playerTitle} /> : <div ref={playerHostRef} className="artplayer-mount" />}
-            {loading && <div className="video-message" role="status">Loading episode…</div>}
-            {error && <div className="video-message" role="status"><p>{error}</p>{videoId ? <a href={source.url} target="_blank" rel="noreferrer">Open the episode on YouTube</a> : <Link href="/settings#sources">Manage sources</Link>}</div>}
-            {optionalSkip && <button className="skip-chip" type="button" onClick={() => { if (videoRef.current) videoRef.current.currentTime = optionalSkip.end; setShowSkip(null); }}>Skip {showSkip}</button>}
+        <section className="watch-main" aria-label={playerTitle}>
+          <div className="watch-player">
+            <div className="video-frame">
+              {videoId ? <YouTubeEpisode key={source.id} videoId={videoId} title={playerTitle} autoplay={settings?.autoplay ?? false} speed={settings?.speed ?? 1} resume={resume ?? 0} onSave={saveAt} onEnded={() => endedRef.current()} onError={failSource} />
+                : community ? <CommunityEpisode key={source.id} url={source.url} title={playerTitle} autoplay={settings?.autoplay ?? false} artwork={artwork} /> : <div ref={playerHostRef} className="artplayer-mount" />}
+              {loading && artwork && <Image src={artwork} alt="" fill sizes="(max-width: 760px) 100vw, 70vw" className="object-cover" />}
+              {loading && <div className="video-message video-message--loading" role="status">Loading episode…</div>}
+              {error && <div className="video-message" role="status"><p>{error}</p>{videoId ? <a href={source.url} target="_blank" rel="noreferrer">Open the episode on YouTube</a> : <Link href="/settings#sources">Manage sources</Link>}</div>}
+              {optionalSkip && <button className="skip-chip" type="button" onClick={() => { if (videoRef.current) videoRef.current.currentTime = optionalSkip.end; setShowSkip(null); }}>Skip {showSkip}</button>}
+            </div>
+            <div className="watch-toolbar">
+              <div className="episode-arrows" role="group" aria-label="Episode navigation">
+                <button type="button" disabled={previous === null} onClick={() => previous !== null && goEpisode(previous)}><ChevronLeft size={16} aria-hidden="true" />Previous</button>
+                <button type="button" disabled={next === null} onClick={() => next !== null && goEpisode(next)}>Next<ChevronRight size={16} aria-hidden="true" /></button>
+              </div>
+              <div className="watch-preferences">
+                {nativePlayer && <button type="button" onClick={() => void togglePiP()}><PictureInPicture2 size={15} aria-hidden="true" />Picture in picture</button>}
+                {source && <button type="button" aria-pressed={theater} onClick={() => setTheater(value => !value)}>
+                  {theater ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+                  {theater ? 'Exit theater' : 'Theater mode'}
+                </button>}
+              </div>
+            </div>
           </div>
-          <header className="watch-title">
-            <div><p>Episode {episode}</p><h1>{anime.title}</h1></div>
-            <div className="episode-arrows"><button disabled={!previous} onClick={() => previous && goEpisode(previous)}>Previous</button><button disabled={!next} onClick={() => next && goEpisode(next)}>Next</button></div>
-          </header>
-          <div className="playback-controls">
-            {sources.length > 0 && <label>Source<select value={selected} onChange={event => { setSelected(Number(event.target.value)); setResume(playbackPositionRef.current); setError(''); failedSources.current.clear(); setQualityLevels([]); setAudioTracks([]); setQualityLevel(-1); setAudioTrack(-1); }}>{sources.map((item, index) => <option key={item.id} value={index}>{item.label}{item.quality ? ` · ${item.quality}` : ''}</option>)}</select></label>}
-            {source && source.type !== 'embed' && !videoId && <>
-              <label>Speed<select value={playbackSpeed} onChange={event => { const speed = Number(event.target.value); setPlaybackSpeed(speed); if (videoRef.current) videoRef.current.playbackRate = speed; }}>{[0.75, 1, 1.25, 1.5, 2].map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>
-              {audioTracks.length > 0 && <label>Audio<select value={audioTrack} onChange={event => { const track = Number(event.target.value); setAudioTrack(track); if (hlsRef.current) hlsRef.current.audioTrack = track; }}><option value={-1}>Default</option>{audioTracks.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
-              {Boolean(source.subtitles?.length) && <label>Captions<select value={caption} onChange={event => setCaption(event.target.value)}><option value="">Off</option>{source.subtitles?.map(track => <option key={track.url} value={track.language}>{track.label}</option>)}</select></label>}
-              {qualityLevels.length > 0 && <label>Quality<select value={qualityLevel} onChange={event => { const level = Number(event.target.value); setQualityLevel(level); if (hlsRef.current) hlsRef.current.currentLevel = level; }}><option value={-1}>Auto</option>{qualityLevels.map(item => <option key={item.level} value={item.level}>{item.label}</option>)}</select></label>}
-              <button onClick={() => void togglePiP()}>Picture in picture</button>
-            </>}
-            {videoId && <a href={source.url} target="_blank" rel="noreferrer">Watch on YouTube</a>}
-            {community && <span className="watch-save">Progress tracking is unavailable for MegaPlay.</span>}
-            {source && <button onClick={() => setTheater(value => !value)}>{theater ? 'Exit theater' : 'Theater mode'}</button>}
-          </div>
+          {sources.length > 0 && <section className="watch-sources" aria-label="Playback sources">
+            <div className="watch-source-note">
+              <p>You&rsquo;re watching <strong>Episode {episode}</strong>.</p>
+              {sources.length > 1 && <p>If the current source doesn&rsquo;t work, try another one.</p>}
+            </div>
+            <div className="watch-source-options">
+              {([
+                { key: 'sub', label: 'Sub', icon: Captions },
+                { key: 'dub', label: 'Dub', icon: Mic },
+                { key: 'other', label: 'Other', icon: null },
+              ] as const).map(({ key, label, icon: Icon }) => grouped[key].length > 0 && (
+                <div className="watch-source-group" key={key} role="group" aria-label={key === 'other' ? 'Other sources' : `${label} sources`}>
+                  <span className="watch-source-label">
+                    {Icon && <Icon size={14} aria-hidden="true" />}{label}
+                  </span>
+                  <div className="watch-source-choices">
+                    {grouped[key].map(({ source: item, index }) => <button type="button" key={item.id} aria-pressed={index === selected} onClick={() => selectSource(index)}>
+                      {item.label}{item.quality ? ` · ${item.quality}` : ''}
+                    </button>)}
+                  </div>
+                </div>
+              ))}
+              {nativePlayer && <div className="playback-controls">
+                <label>Speed<select value={playbackSpeed} onChange={event => { const speed = Number(event.target.value); setPlaybackSpeed(speed); if (videoRef.current) videoRef.current.playbackRate = speed; }}>{[0.75, 1, 1.25, 1.5, 2].map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>
+                {audioTracks.length > 0 && <label>Audio<select value={audioTrack} onChange={event => { const track = Number(event.target.value); setAudioTrack(track); if (hlsRef.current) hlsRef.current.audioTrack = track; }}><option value={-1}>Default</option>{audioTracks.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
+                {Boolean(source.subtitles?.length) && <label>Captions<select value={caption} onChange={event => setCaption(event.target.value)}><option value="">Off</option>{source.subtitles?.map(track => <option key={track.url} value={track.language}>{track.label}</option>)}</select></label>}
+                {qualityLevels.length > 0 && <label>Quality<select value={qualityLevel} onChange={event => { const level = Number(event.target.value); setQualityLevel(level); if (hlsRef.current) hlsRef.current.currentLevel = level; }}><option value={-1}>Auto</option>{qualityLevels.map(item => <option key={item.level} value={item.level}>{item.label}</option>)}</select></label>}
+              </div>}
+              {videoId && <a className="watch-back underline underline-offset-4" href={source.url} target="_blank" rel="noreferrer">Watch on YouTube</a>}
+              {community && <p className="watch-save">Progress tracking is unavailable for MegaPlay.</p>}
+            </div>
+          </section>}
         </section>
-        <aside className="episode-panel">
-          <h2>Episodes</h2>
-          <div className="episode-list">{episodes.map(number => <button className={number === episode ? 'episode-row active' : 'episode-row'} key={number} aria-current={number === episode ? 'true' : undefined} onClick={() => goEpisode(number)}><strong>Episode {number}</strong></button>)}
-            {!loading && !episodes.length && <p className="episode-empty">No playable episodes are configured.</p>}
-          </div>
-        </aside>
+        <WatchEpisodes episodes={episodes} episode={episode} loading={loading} onSelect={number => { if (number !== episode) goEpisode(number); }} />
+        <WatchAnimeInfo anime={anime} />
+        <WatchSidebar anime={anime} />
       </div>
     </main>
   );

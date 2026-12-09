@@ -20,7 +20,7 @@ export default async function HomePage() {
   const rankingCatalog = [...Object.values(data ?? {}).flat(), ...recent.map(entry => entry.anime), ...watchlist]
   return (
     <EpisodeAvailabilityProvider>
-    <main className="catalog-page catalog-page--home">
+    <main className="catalog-page catalog-page--wide">
       <Featured items={data?.featured.length ? data.featured : [openFilm]} />
       {!data && <p className="catalog-notice" role="status">The anime catalog is temporarily unavailable. Your library and the open film are still accessible.</p>}
       <div className="grid gap-x-8 gap-y-8 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,23rem)] lg:items-start">

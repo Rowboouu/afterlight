@@ -8,7 +8,6 @@ import { isAnimeId } from '@/lib/anime-id';
 
 type Props = {
   params: Promise<{ id: string; episode: string }>;
-  searchParams: Promise<{ autoplay?: string }>;
 };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -18,7 +17,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title: `${title} · Episode ${episode} | Afterlight` };
 }
 
-export default async function WatchPage({ params, searchParams }: Props) {
+export default async function WatchPage({ params }: Props) {
   const { id, episode } = await params;
   const animeId = Number(id);
   const episodeNumber = Number(episode);
@@ -31,5 +30,5 @@ export default async function WatchPage({ params, searchParams }: Props) {
     if (saved) anime = { ...saved, characters: [], related: [], recommendations: [] };
   } catch { /* Database initialization may not be available yet. */ }
   if (!anime) anime = { id: animeId, title: `Configured anime #${animeId}`, genres: [], characters: [], related: [], recommendations: [] };
-  return <Playback key={`${animeId}-${episodeNumber}`} anime={anime} episode={episodeNumber} autoplayNext={(await searchParams).autoplay === '1'} />;
+  return <Playback key={`${animeId}-${episodeNumber}`} anime={anime} episode={episodeNumber} />;
 }
