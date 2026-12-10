@@ -2,7 +2,17 @@ import type { EpisodePreview } from "@/lib/contracts"
 import { cached, jikan } from "../catalog-request"
 
 export class EpisodePreviewRateLimitError extends Error {
-  constructor() { super("Episode preview provider rate limit reached."); this.name = "EpisodePreviewRateLimitError" }
+  readonly retryAfterMs: number
+
+  constructor(retryAfter: string | null) {
+    super("Episode preview provider rate limit reached.")
+    this.name = "EpisodePreviewRateLimitError"
+    const now = Date.now()
+    const retryAt = retryAfter && /^\d+$/.test(retryAfter)
+      ? now + Number(retryAfter) * 1_000
+      : Date.parse(retryAfter ?? "")
+    this.retryAfterMs = Number.isFinite(new Date(retryAt).getTime()) ? Math.max(1_000, retryAt - now) : 60_000
+  }
 }
 
 type JikanEpisode = {
@@ -105,7 +115,7 @@ export function getAniZipEpisodePreviews(malId: number): Promise<Record<number, 
       signal: AbortSignal.timeout(4_000),
     })
     if (response.status === 404) return {}
-    if (response.status === 429) throw new EpisodePreviewRateLimitError()
+    if (response.status === 429) throw new EpisodePreviewRateLimitError(response.headers.get("retry-after"))
     if (!response.ok) throw new Error("AniZip episode images are unavailable.")
     const data = (await response.json()) as AniZipResponse | null
     if (data?.mappings?.mal_id !== malId || !data.episodes || typeof data.episodes !== "object" || Array.isArray(data.episodes)) {
