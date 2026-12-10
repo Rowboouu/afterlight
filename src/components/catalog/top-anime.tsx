@@ -2,9 +2,9 @@
 
 import Image from "next/image"
 import Link from "next/link"
-import { useState } from "react"
+import { useNavigationEntryState } from "@/components/navigation-restoration"
 import { Clapperboard } from "lucide-react"
-import type { RankingPeriod, TopAnimeRankings, TopAnimeEntry } from "@/lib/contracts"
+import type { RankingPeriod, TopAnimeEntry, TopAnimeRankings } from "@/lib/contracts"
 import { EpisodeCountBadge } from "@/components/catalog/episode-availability"
 
 const periods: { id: RankingPeriod; label: string }[] = [
@@ -27,7 +27,7 @@ function EntryMeta({ entry }: { entry: TopAnimeEntry }) {
 }
 
 export function TopAnime({ rankings }: { rankings?: TopAnimeRankings }) {
-  const [period, setPeriod] = useState<RankingPeriod>("today")
+  const [period, setPeriod] = useNavigationEntryState<RankingPeriod>("top-anime-period", "today")
   const entries = rankings?.[period] ?? []
   const leader = entries[0]
 
@@ -35,14 +35,14 @@ export function TopAnime({ rankings }: { rankings?: TopAnimeRankings }) {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 id="top-anime-title" className="text-xl font-bold tracking-tight">Top Anime</h2>
       <div aria-label="Ranking period" role="group" className="flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-        {periods.map(item => <button key={item.id} type="button" aria-pressed={period === item.id} onClick={() => setPeriod(item.id)} className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)] ${period === item.id ? "bg-[var(--accent)] text-[var(--accent-foreground)]" : "text-[var(--muted)] hover:text-[var(--foreground)]"}`}>
+        {periods.map(item => <button key={item.id} type="button" aria-pressed={period === item.id} onClick={() => setPeriod(item.id)} className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)] max-[760px]:min-h-11 max-[760px]:px-3 max-[760px]:text-xs ${period === item.id ? "bg-[var(--accent)] text-[var(--accent-foreground)]" : "text-[var(--muted)] hover:text-[var(--foreground)]"}`}>
           {item.label}
         </button>)}
       </div>
     </div>
 
     {!rankings ? <p className="mt-5 rounded-lg border border-dashed border-[var(--border)] px-3 py-5 text-center text-xs text-[var(--muted)]" role="status">Rankings are temporarily unavailable.</p> : !leader ? <p className="mt-5 rounded-lg border border-dashed border-[var(--border)] px-3 py-5 text-center text-xs text-[var(--muted)]">No rankings for this period yet.</p> : <>
-      <Link href={leader.href} prefetch={false} className="group mt-4 flex gap-3 rounded-lg bg-[linear-gradient(110deg,color-mix(in_srgb,var(--accent)_12%,var(--panel)),var(--panel)_72%)] p-2.5 outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+      <Link href={leader.href} prefetch={false} className="group mt-4 flex min-w-0 gap-3 rounded-lg bg-[linear-gradient(110deg,color-mix(in_srgb,var(--accent)_12%,var(--panel)),var(--panel)_72%)] p-2.5 outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
         <span className="relative grid h-[92px] w-6 shrink-0 place-items-center self-center text-xl font-black tabular-nums text-[var(--accent)]" aria-label={`Rank ${leader.rank}`}>
           {leader.rank}
         </span>
@@ -54,7 +54,7 @@ export function TopAnime({ rankings }: { rankings?: TopAnimeRankings }) {
       </Link>
       {entries.length > 1 && <ol start={entries[1].rank} className="mt-2 divide-y divide-[var(--border)]">
         {entries.slice(1).map(entry => <li key={`${entry.rank}-${entry.slug}`}>
-          <Link href={entry.href} prefetch={false} className="group flex items-center gap-2.5 rounded-md px-1.5 py-2 outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
+          <Link href={entry.href} prefetch={false} className="group flex min-w-0 items-center gap-2.5 rounded-md px-1.5 py-2 outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]">
             <span className="w-5 shrink-0 text-center text-xs font-bold tabular-nums text-[var(--muted)]">{entry.rank}</span>
             <Poster entry={entry} />
             <span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-[var(--foreground)] group-hover:text-[var(--accent)]">{entry.title}</span><EntryMeta entry={entry} /></span>

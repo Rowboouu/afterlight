@@ -3,8 +3,10 @@
 import Image from "next/image"
 import Link from "next/link"
 import { Clapperboard, Star } from "lucide-react"
+import type { ReactNode } from "react"
 import type { Item, Progress } from "@/lib/contracts"
 import { AvailabilityLabel, useEpisodeAvailability } from "./episode-availability"
+import { LibraryQuickActions } from "./library-quick-actions"
 import "./catalog.css"
 
 export function titleOf(item: Item) {
@@ -17,13 +19,13 @@ export function yearOf(item: Item) {
 
 export const scoreOf = (item: Item) => ((item.score ?? 0) / 10).toFixed(1)
 
-export function Poster({ item, progress }: { item: Item; progress?: Progress }) {
+export function Poster({ item, progress, subtitle }: { item: Item; progress?: Progress; subtitle?: ReactNode }) {
   const showAvailability = useEpisodeAvailability()
   const title = titleOf(item)
   const heading = progress ? `Watch ${title}, episode ${progress.episode}` : `View ${title}`
   const link = progress ? `/watch/${item.id}/${progress.episode}` : `/anime/${item.id}`
   return (
-    <article className="catalog-card max-h-[390px] w-full max-w-[180px]">
+    <article className="catalog-card relative max-h-[390px] w-full max-w-[180px]">
       <Link className="catalog-card__link" href={link} aria-label={heading} prefetch={false}>
         <div className="catalog-card__poster w-full max-h-[270px]">
           {item.cover ? <Image src={item.cover} alt="" fill sizes="(max-width: 700px) 45vw, 180px" /> : <Clapperboard className="catalog-image-fallback" aria-hidden="true" size={26} />}
@@ -33,9 +35,10 @@ export function Poster({ item, progress }: { item: Item; progress?: Progress }) 
         </div>
         <div className="catalog-card__body">
           <div className="catalog-card__title">{title}</div>
-          <div className="catalog-card__sub">{progress ? `Episode ${progress.episode}` : [yearOf(item), item.format?.replaceAll("_", " "), !showAvailability && item.episodes && `${item.episodes} eps`].filter(Boolean).join(" · ")}</div>
+          <div className="catalog-card__sub">{subtitle ?? (progress ? `Episode ${progress.episode}` : [yearOf(item), item.format?.replaceAll("_", " "), !showAvailability && item.episodes && `${item.episodes} eps`].filter(Boolean).join(" · "))}</div>
         </div>
       </Link>
+      <LibraryQuickActions anime={item} />
     </article>
   )
 }
@@ -48,7 +51,7 @@ export function Strip({ title, items, history, href }: { title: string; items?: 
         <h2>{title}</h2>
         {href && <Link className="catalog-button catalog-button--small" href={href}>View all</Link>}
       </div>
-      <div className="catalog-strip">
+      <div className="catalog-strip" data-afterlight-scroll-region={title}>
         {items?.map(item => <Poster item={item} key={item.id} />)}
         {history?.map(entry => <Poster item={entry.anime} progress={entry} key={`${entry.anime.id}-${entry.episode}`} />)}
       </div>

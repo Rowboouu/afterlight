@@ -1,6 +1,7 @@
 import type { AnimeDetail, Item, SearchFilters } from "@/lib/contracts"
 import { cached, graph, jikan, notFoundUpstream } from "./catalog-request"
 import { commonsFilms } from "./providers/commons"
+import { publisherLinks } from "./providers/publisher-links"
 
 const MAL_NAMESPACE = 1_000_000_000
 type AnimeIdentity = { malId: number; titles: string[] }
@@ -55,6 +56,7 @@ type AniMedia = {
   studios?: { nodes: { name: string }[] }
 }
 type AniPage = { media: AniMedia[]; pageInfo: { hasNextPage: boolean } }
+type AniAiring = { airingAt: number; episode: number; media: AniMedia }
 const fields = `id idMal title { english native romaji } coverImage { extraLarge large } bannerImage
   description(asHtml: false) genres averageScore episodes seasonYear season format status
   startDate { year month day } studios(isMain: true) { nodes { name } }`
@@ -99,6 +101,7 @@ type MalMedia = {
   mal_id: number; title: string; title_english?: string; title_japanese?: string; images?: Images
   synopsis?: string; score?: number; episodes?: number; year?: number; season?: string; status?: string; type?: string
   aired?: { from?: string }; genres?: Ref[]; studios?: Ref[]; relations?: { entry: Ref[] }[]
+  streaming?: { url?: unknown }[]
 }
 type MalPage = { data: MalMedia[]; pagination: { has_next_page: boolean } }
 const malFormat: Record<string, string> = { TV: "TV", MOVIE: "MOVIE", OVA: "OVA", ONA: "ONA", SPECIAL: "SPECIAL", MUSIC: "MUSIC", "TV SPECIAL": "SPECIAL" }
@@ -181,6 +184,33 @@ export const getHome = (): Promise<Collections> => cached("home", 300, async () 
   return { ...collections, featured: (combined.some(item => item.banner) ? combined.filter(item => item.banner) : combined).slice(0, 5) }
 })
 
+export type NewlyAiredEpisode = { anime: Item; episode: number; airingAt: number }
+export type NewlyAiredResult = { status: "available"; items: NewlyAiredEpisode[] } | { status: "unavailable"; items: [] }
+
+export function getNewlyAiredEpisodes(): Promise<NewlyAiredResult> {
+  return cached<NewlyAiredResult>("newly-aired-episodes", 300, async () => {
+    const to = Math.floor(Date.now() / 1000)
+    const from = to - 7 * 24 * 60 * 60
+    const result = await graph<{ Page: { airingSchedules: AniAiring[] } }>(`query ($from:Int, $to:Int) {
+        Page(page:1, perPage:50) {
+          airingSchedules(airingAt_greater:$from, airingAt_lesser:$to, sort:TIME_DESC) {
+            airingAt episode media { ${fields} isAdult type }
+          }
+        }
+      }`, { from, to })
+    const byMedia = new Map<number, NewlyAiredEpisode>()
+    const schedules = result.Page.airingSchedules.filter(schedule => Number.isSafeInteger(schedule.airingAt)
+      && schedule.airingAt >= from && schedule.airingAt <= to).sort((a, b) => b.airingAt - a.airingAt)
+    for (const { media, episode, airingAt } of schedules) {
+      if (!media || media.isAdult || media.type !== "ANIME" || byMedia.has(media.id)) continue
+      if (!Number.isSafeInteger(episode) || episode < 1) continue
+      byMedia.set(media.id, { anime: normalize(media), episode, airingAt })
+      if (byMedia.size >= 12) break
+    }
+    return { status: "available", items: [...byMedia.values()] }
+  }).catch(() => ({ status: "unavailable", items: [] }))
+}
+
 const genres: Record<string, number[]> = {
   Action: [1], Adventure: [2], Comedy: [4], Drama: [8], Fantasy: [10], Horror: [14],
   Mecha: [18], Music: [19], Mystery: [7], Psychological: [40], Romance: [22], "Sci-Fi": [24],
@@ -224,6 +254,7 @@ type AniDetail = AniMedia & {
   characters: { edges: { role: string; node: { id: number; name: { full: string }; image?: { large: string } } }[] }
   relations: { nodes: AniMedia[] }
   recommendations: { nodes: { mediaRecommendation?: AniMedia }[] }
+  externalLinks?: { url?: unknown; type?: string; isDisabled?: boolean }[]
 }
 
 async function malDetail(malId: number, id: number): Promise<AnimeDetail | null> {
@@ -240,6 +271,7 @@ async function malDetail(malId: number, id: number): Promise<AnimeDetail | null>
   ])
   return {
     ...fromMal(media, id),
+    publisherLinks: publisherLinks(media.streaming),
     characters: characters.status === "fulfilled" ? characters.value.data.slice(0, 16).map(({ role, character }) => ({
       id: character.mal_id, role, name: character.name, image: malImage(character.images),
     })) : [],
@@ -263,6 +295,7 @@ export function getAnime(id: number): Promise<AnimeDetail | null> {
       const { Media } = await graph<{ Media: AniDetail }>(`query ($id:Int) {
         Media(id:$id type:ANIME isAdult:false) {
           ${fields}
+          externalLinks { url type isDisabled }
           characters(page:1 perPage:16 sort:ROLE) { edges { role node { id name { full } image { large } } } }
           relations { nodes {${fields} type isAdult} }
           recommendations(page:1 perPage:12 sort:RATING_DESC) { nodes { mediaRecommendation {${fields} isAdult} } }
@@ -270,6 +303,7 @@ export function getAnime(id: number): Promise<AnimeDetail | null> {
       }`, { id })
       return {
         ...normalize(Media),
+        publisherLinks: publisherLinks(Media.externalLinks?.filter(link => link?.type === "STREAMING" && !link.isDisabled)),
         characters: Media.characters.edges.map(({ role, node }) => ({ id: node.id, role, name: node.name.full, image: publicImage(node.image?.large) })),
         related: Media.relations.nodes.filter(node => node.type === "ANIME" && !node.isAdult).map(normalize),
         recommendations: Media.recommendations.nodes.flatMap(({ mediaRecommendation }) => mediaRecommendation && !mediaRecommendation.isAdult ? [normalize(mediaRecommendation)] : []),

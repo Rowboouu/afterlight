@@ -23,6 +23,7 @@ export interface AnimeDetail extends Item {
   characters: { id: number; name: string; image?: string; role?: string }[]
   related: Item[]
   recommendations: Item[]
+  publisherLinks?: { name: string; url: string }[]
 }
 
 export type EpisodePreview = {

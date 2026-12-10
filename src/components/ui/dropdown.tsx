@@ -24,8 +24,10 @@ export function Dropdown<Value extends string | number>({ label, value, options,
   function open(index: number) {
     if (disabled || !options.length || !trigger.current) return
     const bounds = trigger.current.getBoundingClientRect()
-    const below = window.innerHeight - bounds.bottom
-    const above = bounds.top
+    const mobileNav = document.querySelector(".mobile-nav")?.getBoundingClientRect()
+    const bottom = mobileNav?.height ? mobileNav.top : window.innerHeight
+    const above = bounds.top - (document.querySelector(".site-header")?.getBoundingClientRect().bottom ?? 0)
+    const below = bottom - bounds.bottom
     const openAbove = below < 220 && above > below
     setActive(index)
     setPanel({ above: openAbove, maxHeight: Math.max(56, Math.min(256, (openAbove ? above : below) - 16)) })

@@ -177,3 +177,29 @@
   .playback-controls select { width:100%; }
   .watch-save { text-align:right; }
 }
+
+/* Keep episode browsing compact on phones while leaving every episode reachable. */
+@media (max-width:760px) {
+  .watch-toolbar button, .watch-source-group button,
+  .watch-range-button, .watch-episode-find input,
+  .watch-episode-find button, .watch-episode-number {
+    min-height:44px;
+  }
+  .watch-episode-tools { gap:8px; padding:10px; }
+  .watch-range-button { padding-inline:10px; }
+  .watch-episode-find button { width:44px; }
+  .watch-episode-find input { padding-inline-end:48px; font-size:16px; }
+  .watch-episode-numbers {
+    max-height:min(42vh, 300px);
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    scrollbar-gutter:stable;
+  }
+  .watch-episode-grid { grid-template-columns:repeat(auto-fill,minmax(52px,1fr)); gap:6px; }
+  .watch-episode-number { font-size:14px; }
+}
+
+@media (max-width:420px) {
+  .watch-episode-tools { align-items:stretch; flex-direction:column; }
+  .watch-range-button, .watch-episode-find { width:100%; }
+}

@@ -2,16 +2,17 @@
 
 import Image from 'next/image'
 import Link from 'next/link'
-import { Suspense, use, useEffect, useState } from 'react'
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Heart, Play, Star, type LucideIcon } from 'lucide-react'
-import type { AnimeDetail, EpisodePreview as EpisodePreviewData, LibraryEntry, LibraryStatus } from '@/lib/contracts'
+import { Suspense, use, useState } from 'react'
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Play, Star, type LucideIcon } from 'lucide-react'
+import type { AnimeDetail, EpisodePreview as EpisodePreviewData } from '@/lib/contracts'
 import { preloadWatch, rememberWatchEpisodes } from '@/lib/watch-episodes'
-import { libraryStatusOptions } from '@/lib/library-statuses'
 import { Dropdown } from '@/components/ui/dropdown'
+import { LibraryQuickActions } from './library-quick-actions'
+import { PublisherLinks } from '@/components/playback/PublisherLinks'
+import { useNavigationEntryState } from '@/components/navigation-restoration'
 import { scoreOf, titleOf, yearOf } from './catalog'
 
-const statuses = [{ value: '' as const, label: 'Set library status' }, ...libraryStatusOptions]
-const episodeLoading = <p className="catalog-state" role="status">Loading episodes…</p>
+const episodeLoading = <p className="catalog-state" role="status" aria-busy="true">Loading episodes…</p>
 
 type EpisodePreviews = Record<number, EpisodePreviewData>
 type EpisodeGridData = { list: number[] | null; cachedPreviews?: EpisodePreviews }
@@ -64,7 +65,7 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
   const { list: initial, cachedPreviews } = use(episodeGrid)
   const [retried, setRetried] = useState<number[] | null | undefined>()
   const [pending, setPending] = useState(false)
-  const [page, setPage] = useState(0)
+  const [savedPage, setPage] = useNavigationEntryState(`episode-range-${animeId}`, 0)
   const list = retried === undefined ? initial : retried
 
   async function retry() {
@@ -84,6 +85,7 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
   if (!list.length) return <div className="catalog-state">No playable episodes found. <Link href="/settings#sources">Add a source in Settings</Link>.</div>
   const pageCount = Math.ceil(list.length / episodesPerPage)
   const lastPage = pageCount - 1
+  const page = Math.min(savedPage, lastPage)
   const pageStart = page * episodesPerPage
   return <>
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 2xl:grid-cols-6">
@@ -107,13 +109,13 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
     </div>
     {pageCount > 1 && <nav aria-label="Episode pages" className="catalog-episode-pagination mx-auto mt-4 flex w-fit max-w-full items-stretch gap-px">
       <EpisodePageButton icon={ChevronsLeft} label="First episode range" disabled={page === 0} onClick={() => setPage(0)} />
-      <EpisodePageButton icon={ChevronLeft} label="Previous episode range" disabled={page === 0} onClick={() => setPage(current => Math.max(0, current - 1))} />
+      <EpisodePageButton icon={ChevronLeft} label="Previous episode range" disabled={page === 0} onClick={() => setPage(page - 1)} />
       <Dropdown label="Episode range" value={page} onChange={setPage} className="catalog-button catalog-button--small catalog-episode-range"
         options={Array.from({ length: pageCount }, (_, index) => {
           const start = index * episodesPerPage
           return { value: index, label: `Episodes ${list[start]}–${list[Math.min(start + episodesPerPage, list.length) - 1]}` }
         })} />
-      <EpisodePageButton icon={ChevronRight} label="Next episode range" disabled={page === lastPage} onClick={() => setPage(current => Math.min(lastPage, current + 1))} />
+      <EpisodePageButton icon={ChevronRight} label="Next episode range" disabled={page === lastPage} onClick={() => setPage(page + 1)} />
       <EpisodePageButton icon={ChevronsRight} label="Last episode range" disabled={page === lastPage} onClick={() => setPage(lastPage)} />
     </nav>}
   </>
@@ -125,18 +127,15 @@ export function AnimeDetails({ anime, episodeGrid, previews, officialArtwork }: 
   previews?: Promise<EpisodePreviews>
   officialArtwork: Record<number, string>
 }) {
-  const [entry,setEntry] = useState<LibraryEntry | null>(null); const [notice,setNotice] = useState(''); const [busy,setBusy] = useState(false)
-  useEffect(()=>{ let live=true;
-    fetch('/api/store/library').then(r=>r.ok?r.json():{entries:[]}).catch(()=>({entries:[]})).then(lib=>{if(live)setEntry(lib.entries?.find((e:LibraryEntry)=>e.anime.id===anime.id)||null)});return()=>{live=false} },[anime.id])
-  async function save(values: {status?: LibraryStatus|null;favorite?:boolean}) { setBusy(true);setNotice('');try{const res=await fetch('/api/store/library',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({anime,...values})});if(!res.ok)throw new Error('Could not update your library.');const fresh=await fetch('/api/store/library').then(r=>r.json());setEntry(fresh.entries?.find((e:LibraryEntry)=>e.anime.id===anime.id)||null);setNotice('Library updated.')}catch(e){setNotice(e instanceof Error?e.message:'Could not update your library.')}finally{setBusy(false)} }
   const summary=[anime.format,anime.status?.replaceAll('_',' '),anime.episodes?`${anime.episodes} episodes`:undefined,yearOf(anime)].filter(Boolean)
   const alternateTitles = [...new Set([anime.native, anime.romaji, anime.english])].filter(title => title && title !== titleOf(anime))
-  return <>{anime.banner && <div className="catalog-detail__banner"><Image src={anime.banner} alt="" fill sizes="100vw" /></div>}<section className="catalog-detail"><div className="catalog-detail__poster max-h-[420px] w-full max-w-[280px] self-start">{anime.cover&&<Image src={anime.cover} alt="" fill sizes="(max-width:700px) 120px,280px" preload/>}</div><div className="catalog-detail__copy"><h1>{titleOf(anime)}</h1>{alternateTitles.length > 0 && <p className="catalog-alternate-titles">{alternateTitles.join(' · ')}</p>}<div className="catalog-meta">{anime.score!=null&&<span><Star size={14} fill="currentColor"/> {scoreOf(anime)} / 10</span>}{summary.map((s,i)=><span key={i}>{s}</span>)}</div><div className="catalog-tags">{anime.genres.map(g=><span className="catalog-tag" key={g}>{g}</span>)}</div><p className="catalog-detail__description">{anime.description || 'No synopsis is available for this title yet.'}</p><div className="catalog-meta">{anime.startDate&&<span>First aired {anime.startDate}</span>}{Boolean(anime.studios?.length)&&<span>Studio {anime.studios?.join(', ')}</span>}</div>
-    <div className="catalog-library-tools">
-      <Dropdown label="Library status" value={entry?.status ?? ''} options={statuses} disabled={busy} className="catalog-button catalog-detail-control" onChange={status => void save({ status: status || null })} />
-      <button className="catalog-button catalog-detail-control" disabled={busy} aria-pressed={entry?.favorite||false} onClick={()=>void save({favorite:!entry?.favorite})}><Heart size={16} fill={entry?.favorite?'currentColor':'none'}/>{entry?.favorite?'Favorited':'Add to favorites'}</button>
-    </div>{notice&&<p role="status" className="catalog-notice">{notice}</p>}
+  const synopsis = anime.description || 'No synopsis is available for this title yet.'
+  return <>{anime.banner && <div className="catalog-detail__banner"><Image src={anime.banner} alt="" fill sizes="100vw" /></div>}<section className="catalog-detail"><div className="catalog-detail__poster max-h-[420px] w-full max-w-[280px] self-start">{anime.cover&&<Image src={anime.cover} alt="" fill sizes="(max-width: 380px) 80px, (max-width: 767px) 92px, 280px" preload/>}</div><div className="catalog-detail__copy"><div className="catalog-detail__intro"><h1>{titleOf(anime)}</h1>{alternateTitles.length > 0 && <p className="catalog-alternate-titles">{alternateTitles.join(' · ')}</p>}<div className="catalog-meta">{anime.score!=null&&<span><Star size={14} fill="currentColor"/> {scoreOf(anime)} / 10</span>}{summary.map((s,i)=><span key={i}>{s}</span>)}</div><div className="catalog-tags">{anime.genres.map(g=><span className="catalog-tag" key={g}>{g}</span>)}</div>
+    <div className="catalog-library-tools"><LibraryQuickActions anime={anime} className="catalog-library-tools__quick" showFavorite /></div></div><div className="catalog-detail__body">
+      <p className="catalog-detail__description catalog-detail__description--desktop">{synopsis}</p>
+      <details className="catalog-detail__synopsis"><summary>Synopsis</summary><p className="catalog-detail__description">{synopsis}</p></details>
+      <div className="catalog-meta">{anime.startDate&&<span>First aired {anime.startDate}</span>}{Boolean(anime.studios?.length)&&<span>Studio {anime.studios?.join(', ')}</span>}</div></div>
     </div></section>
-    <section className="catalog-section"><div className="catalog-section__head"><h2>Watch episodes</h2></div><Suspense fallback={episodeLoading}><EpisodeLinks animeId={anime.id} episodeGrid={episodeGrid} previews={previews} officialArtwork={officialArtwork} artwork={anime.banner || anime.cover} /></Suspense></section>
+    <section className="catalog-section"><div className="catalog-section__head"><h2>Watch episodes</h2></div><Suspense fallback={episodeLoading}><EpisodeLinks animeId={anime.id} episodeGrid={episodeGrid} previews={previews} officialArtwork={officialArtwork} artwork={anime.banner || anime.cover} /></Suspense><PublisherLinks links={anime.publisherLinks} /></section>
     {anime.characters.length>0&&<section className="catalog-section"><div className="catalog-section__head"><h2>Characters</h2></div><div className="catalog-cast">{anime.characters.map(c=><div className="catalog-cast__item" key={c.id}>{c.image&&<Image src={c.image} alt="" width={74} height={74}/>}<strong>{c.name}</strong>{c.role&&<div className="catalog-notice">{c.role}</div>}</div>)}</div></section>}</>
 }

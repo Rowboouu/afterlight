@@ -6,6 +6,7 @@ import type { LibraryEntry, LibraryStatus, Progress } from "@/lib/contracts"
 import { watchHistoryUpdatedEvent } from "@/lib/watch-history"
 import { libraryStatusOptions } from "@/lib/library-statuses"
 import { Dropdown } from "@/components/ui/dropdown"
+import { replaceAppHistoryUrl, useAppHistoryQuery } from "@/components/navigation-restoration"
 import { Poster } from "./catalog"
 import { EpisodeAvailabilityProvider } from "./episode-availability"
 
@@ -13,24 +14,34 @@ const tabs = [
   ["watchlist", "Watchlist"], ["favorites", "Favorites"], ["history", "Watch history"],
 ] as const
 const emptyMessages = {
-  watchlist: "Save an anime from its details page to add it to your watchlist.",
-  favorites: "Mark an anime as a favorite to see it here.",
+  watchlist: "Save an anime from its details page or a card to add it to your watchlist.",
+  favorites: "Mark an anime as a favorite from its details page or card to see it here.",
   history: "Episodes you watch will appear here.",
 }
 const statusOptions = [{ value: "all" as const, label: "All statuses" }, ...libraryStatusOptions]
 type Tab = (typeof tabs)[number][0]
 type LibraryData = { entries: LibraryEntry[]; history: Progress[] }
 
-export function Library({ initialTab }: { initialTab: Tab }) {
-  return <EpisodeAvailabilityProvider><LibraryContent initialTab={initialTab} /></EpisodeAvailabilityProvider>
+export function Library() {
+  return <EpisodeAvailabilityProvider><LibraryContent /></EpisodeAvailabilityProvider>
 }
 
-function LibraryContent({ initialTab }: { initialTab: Tab }) {
-  const [tab, setTab] = useState<Tab>(initialTab)
-  const [status, setStatus] = useState<LibraryStatus | "all">("all")
+function LibraryContent() {
+  const params = new URLSearchParams(useAppHistoryQuery())
+  const tab = tabs.find(([value]) => value === params.get("tab"))?.[0] ?? "watchlist"
+  const status = statusOptions.find(option => option.value === params.get("status"))?.value ?? "all"
   const [data, setData] = useState<LibraryData>()
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
+  const writeView = (nextTab: Tab, nextStatus: LibraryStatus | "all") => {
+    const params = new URLSearchParams()
+    if (nextTab !== "watchlist") params.set("tab", nextTab)
+    if (nextStatus !== "all") params.set("status", nextStatus)
+    const query = params.toString()
+    replaceAppHistoryUrl(`${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`)
+  }
+  const changeTab = (nextTab: Tab) => writeView(nextTab, status)
+  const changeStatus = (nextStatus: LibraryStatus | "all") => writeView(tab, nextStatus)
   useEffect(() => {
     let pending: AbortController | undefined
     function refresh() {
@@ -48,9 +59,11 @@ function LibraryContent({ initialTab }: { initialTab: Tab }) {
     }
     refresh()
     window.addEventListener(watchHistoryUpdatedEvent, refresh)
+    window.addEventListener("afterlight:library-updated", refresh)
     return () => {
       pending?.abort()
       window.removeEventListener(watchHistoryUpdatedEvent, refresh)
+      window.removeEventListener("afterlight:library-updated", refresh)
     }
   }, [attempt])
 
@@ -69,14 +82,14 @@ function LibraryContent({ initialTab }: { initialTab: Tab }) {
       <nav className="mb-6 flex w-fit max-w-full flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--panel)] p-1.5 sm:gap-2 sm:p-2" aria-label="Library sections">
         {tabs.map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key}
           className="min-h-10 rounded-lg border border-transparent px-3 text-sm font-medium transition-colors hover:border-[var(--border)] aria-pressed:border-[var(--accent)] aria-pressed:bg-[var(--accent)] aria-pressed:text-[var(--accent-foreground)]"
-          onClick={() => setTab(key)}>{label}</button>)}
+          onClick={() => changeTab(key)}>{label}</button>)}
       </nav>
       {tab === "watchlist" && <div className="mb-5 flex max-w-full items-center gap-3">
         <span className="text-sm text-[var(--muted)]">Status</span>
         <Dropdown label="Filter watchlist by status" value={status} options={statusOptions}
-          onChange={setStatus} className="catalog-button catalog-button--small catalog-detail-control max-w-full" />
+          onChange={changeStatus} className="catalog-button catalog-button--small catalog-detail-control max-w-full" />
       </div>}
-      <section aria-label={heading}>
+      <section aria-label={heading} aria-busy={!data && !error}>
         {data && !error && count > 0 && <p className="mb-4 text-sm text-[var(--muted)]">{count} {noun}{count === 1 ? "" : "s"}</p>}
         {error ? <div className="catalog-state" role="alert">{error} <button className="catalog-button catalog-button--small" onClick={() => { setError(""); setAttempt(value => value + 1) }}>Retry</button></div>
           : !data ? <div className="catalog-grid" aria-label="Loading library" aria-busy="true">{Array.from({ length: 8 }, (_, index) => <div className="catalog-skeleton" key={index} />)}</div>

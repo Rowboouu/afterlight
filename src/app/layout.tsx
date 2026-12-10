@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { cookies } from "next/headers"
 import { Navigation } from "@/components/navigation"
+import { NavigationRestoration } from "@/components/navigation-restoration"
 import { hostedMode } from "@/server/hosted/config"
 import { isAvatarId, profileAvatarCookie } from "@/lib/profile"
 import "./globals.css"
@@ -21,6 +22,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
     <html lang="en" data-theme={theme === "light" || theme === "system" ? theme : "dark"}>
       <body>
         <Navigation hosted={hosted} avatarId={hosted && isAvatarId(avatar) ? avatar : null} />
+        <NavigationRestoration />
         {children}
         <footer className="site-footer">
           <Link className="brand" href="/">Afterlight</Link>

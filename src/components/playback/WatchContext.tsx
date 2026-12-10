@@ -4,6 +4,7 @@ import Image from "next/image"
 import Link from "next/link"
 import { Clapperboard, Star } from "lucide-react"
 import type { AnimeDetail, Item } from "@/lib/contracts"
+import { LibraryQuickActions } from "@/components/catalog/library-quick-actions"
 
 const titleOf = (anime: Item) => anime.english || anime.title || anime.romaji || anime.native || "Untitled anime"
 const yearOf = (anime: Item) => anime.year || (anime.startDate ? Number(anime.startDate.slice(0, 4)) : undefined)
@@ -14,7 +15,8 @@ function CompactAnimeCard({ anime }: { anime: Item }) {
   const metadata = [anime.format?.replaceAll("_", " "), yearOf(anime)].filter(Boolean).join(" · ")
 
   return (
-    <Link href={`/anime/${anime.id}`} prefetch={false} aria-label={`View ${title}`} className="group flex min-w-0 items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--background)]/45 p-2 transition-colors hover:border-[var(--accent)] focus-visible:outline-offset-2">
+    <div className="flex min-w-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)]/45 p-2 transition-colors hover:border-[var(--accent)]">
+    <Link href={`/anime/${anime.id}`} prefetch={false} aria-label={`View ${title}`} className="group flex min-w-0 flex-1 items-center gap-3 focus-visible:outline-offset-2">
       <span className="relative grid size-14 shrink-0 place-items-center overflow-hidden rounded-md bg-linear-to-br from-neutral-800 to-neutral-950 text-[var(--muted)]">
         {anime.cover ? <Image src={anime.cover} alt="" fill sizes="56px" className="object-cover transition-transform group-hover:scale-105" /> : <Clapperboard size={19} aria-hidden="true" />}
       </span>
@@ -23,6 +25,8 @@ function CompactAnimeCard({ anime }: { anime: Item }) {
         {metadata && <span className="mt-1 block truncate text-xs capitalize text-[var(--muted)]">{metadata}</span>}
       </span>
     </Link>
+    <LibraryQuickActions className="library-quick-actions--inline" anime={anime} />
+    </div>
   )
 }
 
@@ -82,6 +86,7 @@ export function WatchAnimeInfo({ anime }: { anime: AnimeDetail }) {
         {anime.genres.length > 0 && <ul aria-label="Genres" className="mt-2 flex flex-wrap gap-2">{anime.genres.map(genre => <li key={genre} className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs text-[var(--foreground)]">{genre}</li>)}</ul>}
         <p className="mt-4 text-sm leading-relaxed text-[var(--muted)]">{anime.description || "No synopsis is available for this title yet."}</p>
         <Link href={`/anime/${anime.id}`} prefetch={false} className="mt-4 inline-flex min-h-10 items-center rounded-md border border-[var(--border)] px-3 py-2 text-sm font-semibold transition-colors hover:border-[var(--accent)] hover:text-[var(--accent)] focus-visible:outline-offset-2">Anime details</Link>
+        <LibraryQuickActions anime={anime} className="catalog-library-tools__quick mt-3" showFavorite />
       </div>
     </section>
   )

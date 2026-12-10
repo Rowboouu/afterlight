@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Search } from 'lucide-react';
 import { Dropdown } from '@/components/ui/dropdown';
 
@@ -15,6 +15,7 @@ export function WatchEpisodes({ episodes, episode, loading, onSelect }: {
   const [search, setSearch] = useState('');
   const [missing, setMissing] = useState(false);
   const [browsingRange, setBrowsingRange] = useState<number>();
+  const episodeList = useRef<HTMLDivElement>(null);
   const ranges = useMemo<EpisodeRange[]>(() => {
     const starts = [...new Set(episodes.map(number => Math.floor((number - 1) / 100) * 100 + 1))].sort((a, b) => a - b);
     const last = episodes.at(-1) ?? 0;
@@ -27,6 +28,18 @@ export function WatchEpisodes({ episodes, episode, loading, onSelect }: {
     ?? ranges[0]?.start;
   const visibleEpisodes = episodes.filter(number => selectedRange === undefined
     || (number >= selectedRange && number < selectedRange + 100));
+
+  useEffect(() => {
+    const panel = episodeList.current;
+    if (!panel || getComputedStyle(panel).overflowY !== 'auto') return;
+    const active = panel.querySelector('[aria-current="true"]');
+    if (!active) { panel.scrollTop = 0; return; }
+    const bounds = panel.getBoundingClientRect();
+    const target = active.getBoundingClientRect();
+    if (target.top < bounds.top || target.bottom > bounds.bottom) {
+      panel.scrollTop += target.top - bounds.top - (panel.clientHeight - target.height) / 2;
+    }
+  }, [episode, episodes, loading, selectedRange]);
 
   function findEpisode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -58,7 +71,7 @@ export function WatchEpisodes({ episodes, episode, loading, onSelect }: {
         </button>
       </form>
     </div>
-    <div className="watch-episode-numbers">
+    <div ref={episodeList} className="watch-episode-numbers">
       {missing && <p role="status" className="mb-3 text-xs text-[var(--muted)]">Episode {search} is unavailable.</p>}
       {loading ? <p role="status" className="py-4 text-sm text-[var(--muted)]">Loading episodes…</p>
         : episodes.length === 0 ? <p role="status" className="py-4 text-sm text-[var(--muted)]">No playable episodes are configured.</p>

@@ -78,7 +78,28 @@ globalThis.fetch = async (input, init) => {
     const body = JSON.parse(init.body)
     const media = { id: 1, idMal: 1, title: { english: "Cowboy Bebop", romaji: "Cowboy Bebop", native: "カウボーイビバップ" },
       coverImage: {}, genres: ["Action", "Sci-Fi"], episodes: 26, seasonYear: 1998, format: "TV", status: "FINISHED",
-      startDate: { year: 1998 }, studios: { nodes: [] }, characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] } }
+      startDate: { year: 1998 }, studios: { nodes: [] }, characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] },
+      externalLinks: [
+        { type: "STREAMING", url: "https://www.crunchyroll.com/series/FIXTURE/cowboy-bebop?tracking=1" },
+        { type: "STREAMING", url: "https://www.netflix.com/title/123", isDisabled: true },
+        { type: "INFO", url: "https://www.hulu.com/series/info-only" },
+        { type: "STREAMING", url: "https://www.crunchyroll.com@untrusted.example/title" },
+      ],
+    }
+    if (body.query.includes("airingSchedules(")) {
+      const { from, to } = body.variables
+      const scheduled = (id, name, episode, airingAt, extra = {}) => ({
+        episode, airingAt, media: { ...media, id, idMal: id, title: { english: name }, type: "ANIME", isAdult: false, ...extra },
+      })
+      return Response.json({ data: { Page: { airingSchedules: [
+        scheduled(701, "Earlier Fixture Series", 3, to - 3600),
+        scheduled(702, "Future Fixture Series", 1, to + 3600),
+        scheduled(703, "Adult Fixture Series", 3, to - 300, { isAdult: true }),
+        scheduled(704, "Manga Fixture Series", 8, to - 500, { type: "MANGA" }),
+        scheduled(705, "Old Fixture Series", 5, from - 3600),
+        scheduled(701, "Earlier Fixture Series", 4, to - 1800),
+      ] } } })
+    }
     if (body.query.includes("Page(page:$page")) return Response.json({ data: { Page: { media: [media], pageInfo: { hasNextPage: false } } } })
     if (body.query.includes("trending: Page")) {
       return Response.json({ data: { trending: { media: [media] }, popular: { media: [] }, airing: { media: [] }, upcoming: { media: [] }, top: { media: [] } } })
@@ -232,6 +253,20 @@ test("official episode sources include the licensed YouTube episode", async () =
     && source.provider === "official"
     && source.url === "https://www.youtube.com/watch?v=3wZaEo85M_g"
     && source.label === "Muse Philippines"))
+  for (const [animeId, episode, videoId] of [[196012, 3, "VCILBZP47eQ"], [1_000_033_012, 1, "ZHOh5LddxUs"]]) {
+    const added = await req(`/api/store/sources?animeId=${animeId}&episode=${episode}`)
+    assert.ok((await added.json()).sources.some(source => source.provider === "official"
+      && source.type === "youtube" && source.url === `https://www.youtube.com/watch?v=${videoId}`))
+  }
+})
+
+test("the watch page only exposes eligible publisher links separately from playback sources", async () => {
+  const response = await req("/watch/1/1")
+  assert.equal(response.status, 200)
+  const html = await response.text()
+  assert.match(html, /Watch on publisher sites/)
+  assert.match(html, /href="https:\/\/www\.crunchyroll\.com\/series\/FIXTURE\/cowboy-bebop"/)
+  assert.doesNotMatch(html, /tracking=1|netflix\.com\/title\/123|hulu\.com\/series\/info-only|untrusted\.example\/title/)
 })
 
 test("Overgeared keeps Crunchyroll first and can expose Anikoto episodes on both catalog IDs", async () => {
@@ -310,6 +345,15 @@ test("concurrent Home reads share one ranking request without fetching episode l
   assert.equal(cached.status, 200)
   assert.match(await cached.text(), /Top Anime/)
   assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
+})
+
+test("Home lists the newest aired episode per anime and omits out-of-window and ineligible entries", async () => {
+  const response = await req("/")
+  assert.equal(response.status, 200)
+  const html = (await response.text()).replaceAll("<!-- -->", "")
+  assert.ok(html.includes("Newly aired episodes") && html.includes("Earlier Fixture Series"))
+  assert.ok(html.includes("Episode 4"), "The newest eligible episode should be shown")
+  assert.ok(!/Future Fixture Series|Adult Fixture Series|Manga Fixture Series|Old Fixture Series|Episode 3 ·/.test(html))
 })
 
 test("Home availability reads the SQLite snapshot without reaching Anikoto", async () => {

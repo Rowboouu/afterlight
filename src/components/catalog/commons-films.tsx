@@ -2,6 +2,7 @@ import Image from "next/image"
 import Link from "next/link"
 import type { Item } from "@/lib/contracts"
 import { AvailabilityLabel } from "./episode-availability"
+import { LibraryQuickActions } from "./library-quick-actions"
 import "./commons-films.css"
 
 function filmTitle(film: Item) {
@@ -24,7 +25,7 @@ export function CommonsFilms({ films }: { films: Item[] }) {
           const year = film.year || (film.startDate ? Number(film.startDate.slice(0, 4)) : undefined)
 
           return (
-            <article className="commons-film max-h-64 w-full max-w-[280px]" key={film.id}>
+            <article className="commons-film relative max-h-64 w-full max-w-[280px]" key={film.id}>
               <Link className="commons-film__link" href={`/watch/${film.id}/1`} aria-label={`Watch ${title}`} prefetch={false}>
                 <div className="commons-film__art w-full max-h-[158px]">
                   {film.cover ? <Image src={film.cover} alt="" fill sizes="(max-width: 600px) 68vw, 280px" /> : <span aria-hidden="true">Film</span>}
@@ -36,6 +37,7 @@ export function CommonsFilms({ films }: { films: Item[] }) {
                   {year && <span>{year}</span>}
                 </div>
               </Link>
+              <LibraryQuickActions anime={film} />
             </article>
           )
         })}

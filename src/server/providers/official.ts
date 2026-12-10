@@ -3,12 +3,20 @@ import type { VideoProvider } from "./types"
 // Publisher uploads. Available episodes and regions depend on each distributor.
 const titles = [
   {
+    id: 21712, malId: 33012, title: "ISLAND", publisher: "Ani-One Philippines",
+    episodes: [{ number: 1, videoId: "ZHOh5LddxUs", audio: "ja" }],
+  },
+  {
     id: 1604, malId: 1604, title: "REBORN!", publisher: "Muse Philippines",
     episodes: [{ number: 1, videoId: "3wZaEo85M_g", audio: "ja" }],
   },
   {
     id: 196012, malId: 62048, title: "MAO", publisher: "Ani-One Philippines",
-    episodes: [{ number: 1, videoId: "9HrDA6qgFzs", audio: "ja" }, { number: 2, videoId: "66_yhwtSFz4", audio: "ja" }],
+    episodes: [
+      { number: 1, videoId: "9HrDA6qgFzs", audio: "ja" },
+      { number: 2, videoId: "66_yhwtSFz4", audio: "ja" },
+      { number: 3, videoId: "VCILBZP47eQ", audio: "ja" },
+    ],
   },
   {
     id: 212888, malId: 64340, title: "Overgeared", publisher: "Crunchyroll",

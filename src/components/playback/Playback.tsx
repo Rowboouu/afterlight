@@ -1,5 +1,7 @@
 'use client';
 
+import { PublisherLinks } from './PublisherLinks';
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -356,6 +358,7 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
               </div>}
             </div>
           </section>}
+          <PublisherLinks links={anime.publisherLinks} />
         </section>
         <WatchEpisodes episodes={episodes} episode={episode} loading={false} onSelect={number => { if (number !== episode) goEpisode(number); }} />
         <WatchAnimeInfo anime={anime} />

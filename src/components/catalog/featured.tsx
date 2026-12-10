@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { ChevronLeft, ChevronRight, Play, Star } from "lucide-react"
 import type { Item } from "@/lib/contracts"
 import { AvailabilityLabel } from "./episode-availability"
+import { LibraryQuickActions } from "./library-quick-actions"
 import { scoreOf, titleOf, yearOf } from "./catalog"
 
 const arrowStyle = "catalog-hero__arrow absolute top-4 z-10 grid size-11 place-items-center rounded-full border border-white/70 bg-black/75 text-white shadow-lg hover:bg-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-300 md:top-1/2 md:-translate-y-1/2"
@@ -36,6 +37,11 @@ function FeaturedTitle({ title }: { title: string }) {
       await nextFrame()
       if (revision !== measurement) return
       const heightBudget = parseFloat(getComputedStyle(element).maxHeight)
+      if (!Number.isFinite(heightBudget)) {
+        element.style.removeProperty("--featured-title-size")
+        delete element.dataset.truncated
+        return
+      }
       const fits = () => measure.getBoundingClientRect().height <= heightBudget
       if (fits()) {
         element.style.removeProperty("--featured-title-size")
@@ -140,7 +146,7 @@ export function Featured({ items }: { items: Item[] }) {
     >
       {heroImage && <Image key={item.id} className="catalog-hero__image" src={heroImage} alt="" fill preload={active.direction === undefined} sizes="100vw" />}
       <div className="catalog-hero__shade" />
-      <div className={`catalog-hero__copy max-h-full w-full overflow-y-auto ${multiple ? "max-md:max-h-[calc(100%_-_4.75rem)] max-md:pt-2! md:pt-[clamp(28px,6vw,60px)]! md:pl-24!" : ""}`} role="group" aria-roledescription="slide" aria-label={`${activeIndex + 1} of ${items.length}: ${title}`} aria-live={hovered || focused || reducedMotion ? "polite" : "off"}>
+      <div className={`catalog-hero__copy w-full ${multiple ? "md:pt-[clamp(28px,6vw,60px)]! md:pl-24!" : ""}`} role="group" aria-roledescription="slide" aria-label={`${activeIndex + 1} of ${items.length}: ${title}`} aria-live={hovered || focused || reducedMotion ? "polite" : "off"}>
         <div key={item.id} className="catalog-hero__slide">
           <span className="catalog-eyebrow">{item.id === -1 ? "Open film" : "Featured anime"}</span>
           <FeaturedTitle title={title} />
@@ -153,6 +159,7 @@ export function Featured({ items }: { items: Item[] }) {
           <div className="catalog-actions">
             {item.id === -1 && <Link className="catalog-button catalog-button--primary" href="/watch/-1/1"><Play size={17} fill="currentColor" /> Watch film</Link>}
             <Link className={item.id === -1 ? "catalog-button" : "catalog-button catalog-button--primary"} href={`/anime/${item.id}`}>View details</Link>
+            {item.id !== -1 && <LibraryQuickActions anime={item} className="catalog-library-tools__quick" />}
           </div>
         </div>
         {multiple && <div className="catalog-featured" role="group" aria-label="Choose featured anime">
