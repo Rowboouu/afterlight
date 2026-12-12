@@ -6,7 +6,7 @@ export async function proxy(request: NextRequest) {
   if (!hostedMode()) return NextResponse.next()
 
   const { pathname } = request.nextUrl
-  if (pathname === "/api/cron/anikoto-summary") return NextResponse.next()
+  if (pathname === "/api/cron/anikoto-summary" || pathname === "/api/admin/episode-preview-backfill") return NextResponse.next()
   const origin = hostedOrigin(request)
   const isApi = pathname.startsWith("/api/")
   const isAuthPath = pathname === "/sign-in" || pathname === "/forgot-password" || pathname.startsWith("/auth/")

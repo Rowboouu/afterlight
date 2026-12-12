@@ -2,8 +2,9 @@ import 'server-only'
 import { setTimeout as delay } from 'node:timers/promises'
 import { sleep } from 'workflow'
 import type { EpisodePreview } from '@/lib/contracts'
-import { EpisodePreviewRateLimitError, getAniZipEpisodePreviews, readCachedEpisodePreviews, safeJikanImage } from '../providers/episode-previews'
+import { EpisodePreviewRateLimitError, getAniZipEpisodePreviews, readCachedEpisodePreviews } from '../providers/episode-previews'
 import { hostedAdmin } from './admin'
+import { claimHostedEpisodePreview, mergeHostedEpisodePreviews } from './episode-previews'
 
 type PreviewClaim = { mal_id: number; claimed_until: string }
 type PreviewMap = Record<number, EpisodePreview>
@@ -36,23 +37,35 @@ async function publishTitle(claim: PreviewClaim): Promise<PreviewResult> {
     if (error instanceof EpisodePreviewRateLimitError) return { retryAfterMs: error.retryAfterMs }
     return 'failed'
   }
-  const next: PreviewMap = { ...previous }
-  for (const [key, value] of Object.entries(fresh)) {
-    const episode = Number(key)
-    const prior = previous[episode]
-    next[episode] = {
-      thumbnail: value.thumbnail,
-      alternateThumbnail: prior?.alternateThumbnail ?? safeJikanImage(prior?.thumbnail),
-      title: value.title ?? prior?.title,
-    }
-  }
+  const next = mergeHostedEpisodePreviews(previous, fresh)
 
   const { error, count } = await supabase.from('episode_preview_cache')
-    .update({ previews: next, checked_at: new Date().toISOString() }, { count: 'exact' })
+    .update({ previews: next, checked_at: new Date().toISOString(), claimed_until: null }, { count: 'exact' })
     .eq('mal_id', claim.mal_id).eq('claimed_until', claim.claimed_until)
     .select('mal_id')
   if (error || !count) return 'failed'
   return 'ok'
+}
+
+async function releaseClaim(claim: PreviewClaim, retryAfterMs: number) {
+  const { error } = await hostedAdmin().from('episode_preview_cache')
+    .update({ claimed_until: null, retry_after: new Date(Date.now() + retryAfterMs).toISOString() })
+    .eq('mal_id', claim.mal_id).eq('claimed_until', claim.claimed_until)
+  if (error) throw error
+}
+
+/** Claim and refresh one title after its details page has rendered. */
+export async function refreshHostedEpisodePreview(malId: number): Promise<void> {
+  const claim = await claimHostedEpisodePreview(malId)
+  if (!claim) return
+  const result = await publishTitle(claim)
+  if (result === 'ok') return
+  if (typeof result === 'object') {
+    await releaseClaim(claim, result.retryAfterMs)
+    return
+  }
+  // Keep transient provider failures from turning each page view into a fetch.
+  await releaseClaim(claim, 15 * 60_000)
 }
 
 async function publishGroup(claims: PreviewClaim[]) {

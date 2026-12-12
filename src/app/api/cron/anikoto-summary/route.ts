@@ -1,33 +1,19 @@
-import { randomUUID, timingSafeEqual } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { start } from "workflow/api"
-import { hostedMode } from "@/server/hosted/config"
 import { runAnikotoCron } from "@/server/hosted/anikoto-cron"
-import { runEpisodePreviewCron } from "@/server/hosted/episode-preview-cron"
+import { rejectUnauthorizedSchedule, scheduleHeaders } from "@/server/hosted/schedule-auth"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
-function authorized(request: Request, secret: string) {
-  const received = Buffer.from(request.headers.get("authorization") ?? "")
-  const expected = Buffer.from(`Bearer ${secret}`)
-  return received.length === expected.length && timingSafeEqual(received, expected)
-}
-
-const headers = { "Cache-Control": "no-store" }
-
 export async function GET(request: Request) {
-  const secret = process.env.CRON_SECRET
-  if (!hostedMode() || !secret) return Response.json({ error: "Schedule is unavailable." }, { status: 503, headers })
-  if (!authorized(request, secret)) return Response.json({ error: "Unauthorized." }, { status: 401, headers })
-  const [counts, previews] = await Promise.allSettled([
-    start(runAnikotoCron, [randomUUID()]),
-    start(runEpisodePreviewCron, []),
-  ])
-  if (previews.status === "rejected") console.error("Could not start the episode preview workflow.", previews.reason)
-  const previewRunId = previews.status === "fulfilled" ? previews.value.runId : undefined
-  if (counts.status === "rejected") {
-    console.error("Could not start the Anikoto summary workflow.", counts.reason)
-    return Response.json({ error: "Could not start the episode-count sync.", previewRunId }, { status: 503, headers })
+  const denied = rejectUnauthorizedSchedule(request)
+  if (denied) return denied
+  try {
+    const { runId } = await start(runAnikotoCron, [randomUUID()])
+    return Response.json({ runId }, { status: 202, headers: scheduleHeaders })
+  } catch (error) {
+    console.error("Could not start the Anikoto summary workflow.", error)
+    return Response.json({ error: "Could not start the episode-count sync." }, { status: 503, headers: scheduleHeaders })
   }
-  return Response.json({ runId: counts.value.runId, previewRunId }, { status: 202, headers })
 }

@@ -43,6 +43,7 @@ before(async () => {
     insert into storage.buckets values ('episode-previews', 'episode-previews', true, 32768, array['image/webp']);
   `)
   await db.exec(await readFile(new URL("../supabase/migrations/202612090008_episode_preview_catalog.sql", import.meta.url), "utf8"))
+  await db.exec(await readFile(new URL("../supabase/migrations/202612120001_on_demand_episode_previews.sql", import.meta.url), "utf8"))
   await db.exec("insert into public.account_usernames values ('00000000-0000-0000-0000-000000000007', 'already_set'), ('00000000-0000-0000-0000-000000000009', 'reserved_1')")
 })
 
@@ -251,6 +252,35 @@ test("episode previews are service-only, seed a durable catalog, and claim bound
     const bounded = await db.query("select * from public.claim_episode_preview_batch()")
     assert.equal(bounded.rows.length, 250)
     assert.equal(new Set(bounded.rows.map(row => row.claimed_until.getTime())).size, 1)
+  } finally {
+    await db.exec("reset role")
+  }
+})
+
+test("on-demand preview claims are service-only, per-title, and honor missing or changed data", async () => {
+  assert.equal((await db.query("select has_function_privilege('service_role', 'public.claim_episode_preview_title(bigint)', 'execute') as service_call, has_function_privilege('authenticated', 'public.claim_episode_preview_title(bigint)', 'execute') as user_call")).rows[0].service_call, true)
+  assert.equal((await db.query("select has_function_privilege('authenticated', 'public.claim_episode_preview_title(bigint)', 'execute') as allowed")).rows[0].allowed, false)
+  await db.exec("set role service_role")
+  try {
+    await assert.rejects(db.query("select * from public.claim_episode_preview_title(0)"), { code: "22023" })
+    const missing = await db.query("select * from public.claim_episode_preview_title(700001)")
+    assert.equal(missing.rows.length, 1)
+    assert.equal(missing.rows[0].mal_id, 700001)
+    assert.ok(missing.rows[0].claimed_until instanceof Date)
+    assert.deepEqual((await db.query("select * from public.claim_episode_preview_title(700001)")).rows, [])
+
+    // A completed check with a URL is quiet until source metadata changes.
+    await db.query(`update public.episode_preview_cache set checked_at = now(), previews = '{"1":"https://img.test/one.webp"}', claimed_until = null, retry_after = now() - interval '1 second' where mal_id = 700001`)
+    await db.query("select public.replace_anikoto_summary('[{\"mal_id\":700001,\"sub_count\":1,\"dub_count\":0}]', 2000000000000)")
+    await db.query("update public.episode_preview_cache set checked_at = to_timestamp(2000000000) where mal_id = 700001")
+    assert.deepEqual((await db.query("select * from public.claim_episode_preview_title(700001)")).rows, [])
+    await db.query("insert into public.anikoto_verified_counts (mal_id, sub_count, dub_count, checked_at) values (700001, 1, 1, 2000000000500)")
+    assert.deepEqual((await db.query("select * from public.claim_episode_preview_title(700001)")).rows, [])
+
+    await db.query("select public.replace_anikoto_summary('[{\"mal_id\":700001,\"sub_count\":2,\"dub_count\":0}]', 2000000001000)")
+    await db.query("update public.episode_preview_cache set retry_after = now() - interval '1 second' where mal_id = 700001")
+    assert.equal((await db.query("select * from public.claim_episode_preview_title(700001)")).rows.length, 1)
+    assert.deepEqual((await db.query("select * from public.claim_episode_preview_title(700001)")).rows, [])
   } finally {
     await db.exec("reset role")
   }

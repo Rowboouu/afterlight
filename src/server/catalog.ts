@@ -271,7 +271,7 @@ async function malDetail(malId: number, id: number): Promise<AnimeDetail | null>
   ])
   return {
     ...fromMal(media, id),
-    publisherLinks: publisherLinks(media.streaming),
+    publisherLinks: publisherLinks(media.streaming, id),
     characters: characters.status === "fulfilled" ? characters.value.data.slice(0, 16).map(({ role, character }) => ({
       id: character.mal_id, role, name: character.name, image: malImage(character.images),
     })) : [],
@@ -303,7 +303,7 @@ export function getAnime(id: number): Promise<AnimeDetail | null> {
       }`, { id })
       return {
         ...normalize(Media),
-        publisherLinks: publisherLinks(Media.externalLinks?.filter(link => link?.type === "STREAMING" && !link.isDisabled)),
+        publisherLinks: publisherLinks(Media.externalLinks?.filter(link => link?.type === "STREAMING" && !link.isDisabled), id),
         characters: Media.characters.edges.map(({ role, node }) => ({ id: node.id, role, name: node.name.full, image: publicImage(node.image?.large) })),
         related: Media.relations.nodes.filter(node => node.type === "ANIME" && !node.isAdult).map(normalize),
         recommendations: Media.recommendations.nodes.flatMap(({ mediaRecommendation }) => mediaRecommendation && !mediaRecommendation.isAdult ? [normalize(mediaRecommendation)] : []),

@@ -18,10 +18,6 @@ const titles = [
       { number: 3, videoId: "VCILBZP47eQ", audio: "ja" },
     ],
   },
-  {
-    id: 212888, malId: 64340, title: "Overgeared", publisher: "Crunchyroll",
-    episodes: [{ number: 1, videoId: "5LM0iTQrnP4", audio: undefined }],
-  },
 ]
 
 const findTitle = (id: number) => titles.find(title => title.id === id || title.malId + 1_000_000_000 === id)

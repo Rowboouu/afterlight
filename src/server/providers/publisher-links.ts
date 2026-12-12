@@ -12,7 +12,7 @@ const services = new Map([
   ["youtube.com", "YouTube"],
 ])
 
-export function publisherLinks(entries?: { url?: unknown }[] | null) {
+export function publisherLinks(entries?: { url?: unknown }[] | null, animeId?: number) {
   const links = new Map<string, { name: string; url: string }>()
   for (const entry of entries ?? []) {
     if (typeof entry?.url !== "string") continue
@@ -32,6 +32,9 @@ export function publisherLinks(entries?: { url?: unknown }[] | null) {
       url.search = ""
     }
     links.set(name, { name, url: url.href })
+  }
+  if (!links.has("Crunchyroll") && (animeId === 212888 || animeId === 1_000_064_340)) {
+    links.set("Crunchyroll", { name: "Crunchyroll", url: "https://www.crunchyroll.com/series/GT00384004/overgeared" })
   }
   return links.size ? [...links.values()] : undefined
 }

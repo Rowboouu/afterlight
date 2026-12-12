@@ -59,15 +59,19 @@ For an existing deployment, apply pending migrations with `pnpm.cmd supabase db 
    ```
 
 3. Deploy the Git commit containing `vercel.json` to **Production**. Vercel activates the `anikoto-summary` schedule and retires the old Cron Job. The schedule sends `GET` to `/api/cron/anikoto-summary` daily at `0 19 * * *` UTC, which is 3:00 a.m. Asia/Manila. On Hobby, it can start within 15 minutes of the scheduled time. New Preview schedules start inactive. [Vercel migration guide](https://vercel.com/docs/schedules/migrate-from-cron-jobs) · [Schedule environments](https://vercel.com/docs/schedules/concepts#environments)
-4. In the Vercel project, open **Observability → Schedules**, select `anikoto-summary`, and click **Run Schedule**. Look for a `202` response with `runId` for the count sync and `previewRunId` for the preview refresh. Check both runs in **Workflows**. A run that publishes a snapshot updates the `cloud_cron` timestamp in Supabase's `anikoto_sync_control` table. The `summary` timestamp tracks the snapshot used on Home. [Managing Vercel schedules](https://vercel.com/docs/schedules/manage)
+4. In the Vercel project, open **Observability → Schedules**, select `anikoto-summary`, and click **Run Schedule**. Look for a `202` response with the count sync's `runId` and check that run in **Workflows**. A run that publishes a snapshot updates the `cloud_cron` timestamp in Supabase's `anikoto_sync_control` table. The `summary` timestamp tracks the snapshot used on Home. [Managing Vercel schedules](https://vercel.com/docs/schedules/manage)
 
 The workflow downloads the feed one page at a time, shares the site's Anikoto request limit, and publishes the refreshed snapshot only after every page passes validation. If a page fails, Home keeps the last complete snapshot. [Vercel Workflow](https://vercel.com/workflows)
 
 ### Hosted episode previews
 
-The daily hosted schedule also queues an episode preview workflow and returns its `previewRunId`. It saves verified AniZip thumbnail URLs in Supabase. Hosted pages render those URLs directly without waiting for a live metadata lookup. Local mode keeps its live preview lookup.
+Hosted anime details render cached AniZip thumbnail URLs from Supabase. After sending the page, Afterlight checks whether that title needs a refresh and claims it for a background lookup. New titles and newer episode-count data can make a title eligible, subject to its cooldown. The daily schedule refreshes counts. Local mode fetches preview metadata on demand as before.
 
-Each run keeps claiming batches of up to 250 titles until all eligible titles have been checked, prioritizing recently viewed titles. A first pass can take over an hour because it looks up each playable title separately and pauses between groups of four requests. Later runs check new or changed titles and refresh older entries. If AniZip rate-limits a run, the workflow honors `Retry-After` when provided. For a prolonged cooldown or repeated throttling, it saves completed work and leaves the remaining titles eligible for a future run. Supabase stores thumbnail URLs and basic metadata. If the earlier upload workflow already ran on a deployment, its old preview bucket can be cleaned up separately in Supabase Storage. Apply pending migrations with `pnpm.cmd supabase db push --remote` before deploying the matching code.
+Apply pending Supabase migrations before deploying. To seed a new hosted catalog in bulk, set `CRON_SECRET` locally to the deployment's value and run the one-off command below. It starts a preview-only workflow that claims batches of up to 250 eligible titles. Its run ID appears in Workflows. A first pass can take over an hour. Previously saved thumbnail URLs remain usable during a refresh.
+
+```powershell
+node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/backfill-episode-previews.mjs https://your-afterlight.example
+```
 
 To seed Supabase before the first scheduled run or publish a fresh local snapshot manually, set the Supabase variables locally and run `pnpm.cmd run publish:anikoto`. Run `pnpm.cmd run sync:anikoto` first if you need to build the SQLite snapshot. The publish command sends MAL IDs and Sub/Dub counts.
 
@@ -81,7 +85,7 @@ Open **Profile** from the header to set your username, choose a bundled avatar, 
 - **Public-domain anime.** Browse *Namakura Gatana* and *Taro's Train* from the catalog. Afterlight checks the two film files and their public-domain status through the Commons [Imageinfo API](https://www.mediawiki.org/wiki/API:Imageinfo). See the [Namakura Gatana film file](https://commons.wikimedia.org/wiki/File:Kouichi_Jun%27ichi_-_Namakura_Gatana_(1917)_-_4-minute_restored_version.webm) and [Taro's Train film file](https://commons.wikimedia.org/wiki/File:Tar%C3%B4-san_no_kisha_(1929).webm). Commons availability and file formats can vary.
 - **Local files.** In **Settings → Local library**, enter an absolute folder path such as `D:\Anime`. Index a single-title directory using its AniList ID, or label folders in a mixed directory using `[anilist-101922]` and episodes using `E01`, `S01E01`, or `Episode 01`. Keep each AniList season in its own tagged folder. Open the anime details page to see its playable episodes.
 - **Authorized streams.** In local mode, go to **Settings → Streaming sources** to add a source with its anime ID, episode number, and display name. Use a direct HLS, MP4, or WebM URL, or a YouTube video URL. Optional fields store language, subtitles, quality, and intro or outro ranges. For cross-origin HLS, the source must allow browser requests for the playlist, segments, and encryption keys. Use URLs that are authorized for your use and need no private headers or credentials.
-- **Official full episodes.** Open a supported title from the catalog and pick an episode to find licensed uploads. For example, the episode at [Muse Philippines on YouTube](https://www.youtube.com/watch?v=3wZaEo85M_g) plays in the native YouTube player. Playback is free and does not need an API key. YouTube may show publisher ads, and availability can vary by region.
+- **Official publisher links.** Where available, title and episode pages include a **Watch on publisher sites** panel with links to official publisher pages. These links open on the publisher's site.
 - **Automatic Anikoto lookup.** When Afterlight needs a new Anikoto match, it searches by title and confirms the MyAnimeList ID before using the provider's episodes. Coverage follows Anikoto's catalog. Available **Sub** and **Dub** source buttons appear beneath the player. Pressing Afterlight's play button for a MegaPlay source adds the episode to watch history. The history entry links back to the episode without a resume timestamp. [Anikoto API](https://anikotoapi.site/).
 
 The catalog can describe a series even when there is no playable episode in your collection. Change playback preferences in **Settings**. Use **My library** to manage saved titles, favorites, and history.
@@ -117,6 +121,25 @@ Implement `VideoProvider` from `src/server/providers/types.ts` and register it i
 
 The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local provider limits reads to indexed files within the currently configured root and rechecks real paths before serving ranges. The Commons provider resolves public-domain Japanese animation files through Wikimedia Commons. At most five selectable sources are returned for an episode. The local server binds to loopback.
 
+#### Community wrappers
+
+Anivexa can supply extra episode sources for AniList titles alongside AniKoto. Set `AFTERLIGHT_ANIVEXA_ORIGIN` to your Anivexa HTTPS origin, such as `https://anivexa-clone.onrender.com`, and `AFTERLIGHT_ANIVEXA_MEDIA_HOSTS` to the comma-separated exact hostnames of the authorized media it serves. `AFTERLIGHT_ANIVEXA_PROVIDERS` defaults to `reanime` and also accepts `animegg`. Afterlight uses direct HLS, MP4, and WebM sources the browser can open without special request headers.
+
+Afterlight supports optional, server-configured Consumet-compatible and HiAnime v2-compatible services for authorized media. Supply each wrapper’s HTTPS origin and a JSON manifest that maps Afterlight anime IDs and episode numbers to wrapper episode IDs. For Consumet, also set the catalog used in `/anime/<catalog>/watch/<episode-id>`. HiAnime uses the wrapper’s default server and audio category.
+
+Direct HTTPS HLS, MP4, and WebM URLs must use an exact hostname in the comma-separated `AFTERLIGHT_STREAM_HOSTS` list. The media host must allow playback from Afterlight’s origin. HiAnime responses with required request headers are skipped. See the [HiAnime streaming response](https://github.com/VoidX3D/hianime-api#readme).
+
+Example local configuration for both adapters.
+
+```dotenv
+AFTERLIGHT_CONSUMET_ORIGIN=https://wrapper.example
+AFTERLIGHT_CONSUMET_CATALOG=your-catalog
+AFTERLIGHT_CONSUMET_EPISODES={"123":{"1":"your-known-episode-id"}}
+AFTERLIGHT_HIANIME_ORIGIN=https://hianime-wrapper.example
+AFTERLIGHT_HIANIME_EPISODES={"123":{"1":"provider-title?ep=456"}}
+AFTERLIGHT_STREAM_HOSTS=media.example
+```
+
 ### API
 
 - `GET /api/catalog`, `/api/catalog/trending`, `/api/catalog/search`, `/api/catalog/{id}`
@@ -128,7 +151,7 @@ The built-in remote provider passes authorized URLs directly to the browser. The
 - `GET` and `PUT /api/store/settings`, `GET /api/store/providers`
 - In local mode, use `PUT` and `DELETE /api/store/providers` for custom sources, `POST /api/store/index` to scan files, and `GET /api/media/{opaqueId}` to play them.
 - In hosted mode, `GET /api/profile` returns the avatar and account email. Use `PUT /api/profile` with a body such as `{ "avatarId": "hitagi" }` to change the avatar, or set `avatarId` to `null` to restore the default.
-- The hosted `GET /api/cron/anikoto-summary` endpoint uses the `CRON_SECRET` bearer token and returns `202` with a `runId` when the count sync is queued. It also returns `previewRunId` if the preview refresh is queued.
+- The hosted `GET /api/cron/anikoto-summary` and `POST /api/admin/episode-preview-backfill` endpoints use the `CRON_SECRET` bearer token and return `202` with a `runId` when the respective workflows are queued.
 
 Data writes require a same-origin request and use JSON for request bodies. Local storage endpoints check loopback, and hosted data endpoints require an authenticated account. Sign-in, password recovery, and account forms submit form data to their `/auth/` routes.
 

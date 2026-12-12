@@ -51,6 +51,8 @@ export interface AnikotoRankEntry {
 export type AnikotoRankings = Record<RankingPeriod, AnikotoRankEntry[]>
 export interface TopAnimeEntry extends AnikotoRankEntry {
   href: string
+  animeId?: number
+  malId?: number
   expected?: number
 }
 export type TopAnimeRankings = Record<RankingPeriod, TopAnimeEntry[]>

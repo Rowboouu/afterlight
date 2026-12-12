@@ -51,11 +51,11 @@ before(async () => {
       const user = [primaryUser, otherUser].find(candidate => usernames.get(candidate.id) === body.p_username)
       return response.end(JSON.stringify(user?.email ?? null))
     }
-    if (pathname === "/rest/v1/rpc/queue_episode_preview") {
+    if (pathname === "/rest/v1/rpc/claim_episode_preview_title") {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
-      calls.push({ previewQueue: JSON.parse(Buffer.concat(chunks).toString()), authorization: request.headers.authorization })
-      return response.end("null")
+      calls.push({ previewTitleClaim: JSON.parse(Buffer.concat(chunks).toString()), authorization: request.headers.authorization })
+      return response.end("[]")
     }
     if (pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "password") {
       const chunks = []
@@ -84,11 +84,17 @@ before(async () => {
     }
     if (request.headers.authorization === "Bearer fixture-service-key") {
       if (pathname === "/rest/v1/anikoto_cache") return response.end(JSON.stringify([{
-        mal_id: 64340, series_id: "64340", episodes_json: [{ number: 1, sub: "https://megaplay.buzz/stream/s-2/64340/sub" }],
+        anime_id: 64340, mal_id: 64340, series_id: "64340", episodes_json: [{ number: 1, sub: "https://megaplay.buzz/stream/s-2/64340/sub" }],
         checked_at: Date.now(),
       }]))
       if (pathname === "/rest/v1/anikoto_summary_snapshot") return response.end('[{"mal_id":64340,"sub_count":11,"dub_count":2}]')
       if (pathname === "/rest/v1/anikoto_verified_counts") return response.end("[]")
+      if (pathname === "/rest/v1/anikoto_sync_control") {
+        const lastCycle = new Date()
+        lastCycle.setUTCHours(19, 0, 0, 0)
+        if (+lastCycle > Date.now()) lastCycle.setUTCDate(lastCycle.getUTCDate() - 1)
+        return response.end(JSON.stringify([{ updated_at: +lastCycle }]))
+      }
       if (pathname === "/rest/v1/episode_preview_cache") {
         calls.push({ previewCacheRead: url.searchParams.get("mal_id"), previewCacheSelect: url.searchParams.get("select") })
         return response.end(JSON.stringify([{
@@ -159,6 +165,37 @@ before(async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin === "https://consumet.example" && url.pathname === "/anime/fixture/watch/fixture-episode") {
+        return Response.json({ sources: [
+          { url: "https://media.example/fixture.m3u8", isM3U8: true },
+          { url: "https://outside.example/fixture.mp4" },
+        ] });
+      }
+      if (url.origin === "https://hianime-wrapper.example" && url.pathname === "/api/v2/hianime/episode/sources") {
+        const episodeId = url.searchParams.get("animeEpisodeId");
+        return Response.json({ success: true, data: {
+          anilistID: 64340,
+          headers: episodeId === "fixture-title?ep=2" ? { Referer: "https://private.example" } : {},
+          sources: [{ url: "https://media.example/fixture.mp4" }],
+        } });
+      }
+      if (url.origin === "https://anivexa.example" && url.pathname === "/episodes/reanime/64340") {
+        return Response.json({ reanime: { episodes: {
+          sub: [1, 7].map(number => ({ number, id: "watch/reanime/64340/sub/reanime-" + number })),
+          dub: [{ number: 1, id: "watch/reanime/64340/dub/reanime-1" }],
+        } } });
+      }
+      if (url.origin === "https://anivexa.example" && url.pathname === "/watch/reanime/64340/sub/reanime-1") {
+        return Response.json({ streams: [
+          { url: "https://media.anivexa.example/fixture.m3u8", type: "hls", isActive: true },
+          { url: "https://outside.example/restricted.m3u8", type: "hls", isActive: true },
+          { url: "https://media.anivexa.example/referer.m3u8", type: "hls", isActive: true, headers: { Referer: "https://private.example" } },
+        ] });
+      }
+      if (url.origin === "https://anivexa.example" && url.pathname === "/watch/reanime/64340/sub/reanime-7") {
+        return Response.json({ streams: [{ url: "https://media.anivexa.example/episode-7.m3u8", type: "hls", isActive: true }] });
+      }
+      if (url.origin === "https://anivexa.example") return Response.json({ error: "Embed fetch failed: 403" }, { status: 502 });
       if (url.hostname === "graphql.anilist.co") return new Response(JSON.stringify({ data: { Media: {
         id: 64340, idMal: 64340, title: { english: "Fixture Anime", romaji: "Fixture Anime", native: "Fixture" },
         coverImage: { extraLarge: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx1.jpg" },
@@ -178,6 +215,15 @@ before(async () => {
       NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${upstream.address().port}`,
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "fixture-key",
       SUPABASE_SECRET_KEY: "fixture-service-key",
+      AFTERLIGHT_CONSUMET_ORIGIN: "https://consumet.example",
+      AFTERLIGHT_CONSUMET_CATALOG: "fixture",
+      AFTERLIGHT_CONSUMET_EPISODES: '{"64340":{"1":"fixture-episode"}}',
+      AFTERLIGHT_HIANIME_ORIGIN: "https://hianime-wrapper.example",
+      AFTERLIGHT_HIANIME_EPISODES: '{"64340":{"1":"fixture-title?ep=1","2":"fixture-title?ep=2"}}',
+      AFTERLIGHT_ANIVEXA_ORIGIN: "https://anivexa.example",
+      AFTERLIGHT_ANIVEXA_MEDIA_HOSTS: "media.anivexa.example",
+      AFTERLIGHT_STREAM_HOSTS: "media.example",
+      CRON_SECRET: "fixture-schedule-secret",
     },
   })
   app.stdout.on("data", data => { output += data })
@@ -211,6 +257,48 @@ test("hosted pages and APIs require a session", async () => {
   const signIn = await fetch(target)
   assert.match(signIn.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/)
   assert.equal((await fetch(base + "/api/store/library")).status, 401)
+  assert.equal((await fetch(base + "/api/availability?ids=64340")).status, 401)
+  assert.equal((await fetch(base + "/api/cron/anikoto-summary")).status, 401)
+  assert.equal((await fetch(base + "/api/admin/episode-preview-backfill", {
+    method: "POST",
+    headers: { Cookie: cookie },
+  })).status, 401)
+})
+
+test("hosted availability resolves cached MAL IDs and expires at the Manila sync boundary", async () => {
+  const response = await fetch(base + "/api/availability?ids=64340,2:2", { headers: { Cookie: cookie } })
+  assert.equal(response.status, 200)
+  const { counts, expiresAt } = await response.json()
+  assert.deepEqual(counts, { 64340: { sub: 11, dub: 2 }, 2: { sub: null, dub: null } })
+  assert.ok(expiresAt > Date.now() && expiresAt <= Date.now() + 86_400_000)
+  assert.equal(expiresAt % 86_400_000, 19 * 3_600_000)
+})
+
+test("hosted playback merges AniKoto and compatible wrapper sources", async () => {
+  const request = episode => fetch(base + `/api/store/sources?animeId=64340&episode=${episode}`, { headers: { Cookie: cookie } })
+  const response = await request(1)
+  assert.equal(response.status, 200)
+  const { sources } = await response.json()
+  assert.ok(sources.some(source => source.provider === "remote"))
+  const wrapperSources = sources.filter(source => ["consumet", "hianime"].includes(source.provider))
+  assert.deepEqual(wrapperSources.map(({ provider, url, type }) => [provider, url, type]), [
+    ["consumet", "https://media.example/fixture.m3u8", "hls"],
+    ["hianime", "https://media.example/fixture.mp4", "mp4"],
+  ])
+  const anivexa = sources.filter(source => /rean/i.test(source.label ?? "") || source.provider === "anivexa")
+  assert.ok(anivexa.some(source => source.url === "https://media.anivexa.example/fixture.m3u8"), JSON.stringify(sources))
+  assert.ok(anivexa.every(source => source.url !== "https://outside.example/restricted.m3u8"
+    && source.url !== "https://media.anivexa.example/referer.m3u8"))
+  const additionalEpisode = await request(7)
+  assert.equal(additionalEpisode.status, 200)
+  assert.ok((await additionalEpisode.json()).sources.some(source => /rean/i.test(source.label ?? "") || source.provider === "anivexa"),
+    "Anivexa catalog episode 7 should be available")
+  const catalog = await fetch(base + "/api/store/episodes?animeId=64340", { headers: { Cookie: cookie } })
+  assert.equal(catalog.status, 200)
+  assert.ok((await catalog.json()).episodes.includes(7))
+  const blocked = await request(2)
+  assert.equal(blocked.status, 200)
+  assert.ok(!(await blocked.json()).sources.some(source => source.provider === "hianime"))
 })
 
 test("hosted password sign-in resolves usernames and preserves only safe redirects", async () => {
@@ -325,7 +413,7 @@ test("hosted library queries use the verified account and block foreign-origin w
   assert.equal((await fetch(base + "/api/media/test", { headers: { Cookie: cookie } })).status, 403)
 })
 
-test("hosted anime details use cached episode artwork and queue a warmup", async () => {
+test("hosted anime details use cached episode artwork and claim title-only previews", async () => {
   const response = await fetch(base + "/anime/64340", { headers: { Cookie: cookie } })
   assert.equal(response.status, 200, `Expected hosted anime details.\n${output}`)
   const html = await response.text()
@@ -342,10 +430,10 @@ test("hosted anime details use cached episode artwork and queue a warmup", async
   assert.doesNotMatch(html, /\/storage\/v1\/object\/public\/episode-previews/)
   assert.doesNotMatch(output, /Hosted page attempted a live preview lookup/)
   assert.ok(calls.some(call => call.previewCacheRead === "eq.64340" && call.previewCacheSelect === "previews"))
-  const queued = () => calls.some(call => call.previewQueue?.p_mal_id === 64340
+  const claimed = () => calls.some(call => call.previewTitleClaim?.p_mal_id === 64340
     && call.authorization === "Bearer fixture-service-key")
-  for (let attempt = 0; attempt < 50 && !queued(); attempt++) await delay(20)
-  assert.ok(queued())
+  for (let attempt = 0; attempt < 50 && !claimed(); attempt++) await delay(20)
+  assert.ok(claimed())
 })
 
 test("hosted started progress writes are scoped to the verified account", async () => {

@@ -3,7 +3,8 @@ import { after } from 'next/server'
 import { getAnime } from '@/server/catalog'
 import { getEpisodeGrid } from '@/server/providers'
 import { getEpisodePreviewMetadata } from '@/server/providers/episode-previews'
-import { getHostedEpisodePreviews, queueHostedEpisodePreviews } from '@/server/hosted/episode-previews'
+import { getHostedEpisodePreviews } from '@/server/hosted/episode-previews'
+import { refreshHostedEpisodePreview } from '@/server/hosted/episode-preview-cron'
 import { hostedMode } from '@/server/hosted/config'
 import { officialEpisodeArtwork } from '@/server/providers/official'
 import { AnimeDetails } from '@/components/catalog/details'
@@ -25,7 +26,7 @@ export default async function AnimePage({ params }: { params: Promise<{ id: stri
   const cached = hosted && malId ? getHostedEpisodePreviews(malId).catch(() => ({})) : undefined
   if (hosted && malId) {
     after(async () => {
-      await queueHostedEpisodePreviews(malId).catch(() => undefined)
+      await refreshHostedEpisodePreview(malId).catch(() => undefined)
     })
   }
   const episodeGrid = Promise.all([episodes, cached]).then(([list, cachedPreviews]) => ({ list, cachedPreviews }))

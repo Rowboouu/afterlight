@@ -5,6 +5,8 @@ import { localProvider } from './local.ts';
 import { openProvider } from './open.ts';
 import { officialProvider } from './official.ts';
 import { commonsProvider } from './commons.ts';
+import { communityWrapperProviders } from './community-wrapper.ts';
+import { anivexaProvider } from './anivexa';
 import { configuredSources, getSettings } from '../library/store.ts';
 import { hostedMode } from '../hosted/config';
 import { getHostedAvailability } from '../hosted/anikoto';
@@ -13,7 +15,11 @@ import { readCachedAnikotoAudioCounts } from './anikoto';
 
 export const providers: VideoProvider[] = [localProvider, officialProvider, remoteProvider, openProvider, commonsProvider]
 const maxSources = 5
-const enabledProviders = () => hostedMode() ? providers.filter(provider => provider !== localProvider) : providers
+const enabledProviders = () => [
+  ...(hostedMode() ? providers.filter(provider => provider !== localProvider) : providers),
+  ...(anivexaProvider.healthy() ? [anivexaProvider] : []),
+  ...communityWrapperProviders.filter(provider => provider.healthy()),
+]
 
 export function providerHealth() {
   return enabledProviders().map(provider => ({ id: provider.id, label: provider.label, healthy: provider.healthy() }))

@@ -5,7 +5,7 @@ import Link from "next/link"
 import { useNavigationEntryState } from "@/components/navigation-restoration"
 import { Clapperboard } from "lucide-react"
 import type { RankingPeriod, TopAnimeEntry, TopAnimeRankings } from "@/lib/contracts"
-import { EpisodeCountBadge } from "@/components/catalog/episode-availability"
+import { EpisodeCountBadge, useAvailabilityCounts } from "@/components/catalog/episode-availability"
 
 const periods: { id: RankingPeriod; label: string }[] = [
   { id: "today", label: "Day" },
@@ -20,8 +20,9 @@ function Poster({ entry, large = false }: { entry: TopAnimeEntry; large?: boolea
 }
 
 function EntryMeta({ entry }: { entry: TopAnimeEntry }) {
+  const counts = useAvailabilityCounts(entry.animeId, entry.malId, entry.counts)
   return <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-[var(--muted)]">
-    <EpisodeCountBadge counts={entry.counts} expected={entry.expected} />
+    <EpisodeCountBadge counts={counts} expected={entry.expected} />
     {entry.format && <span>{entry.format.replaceAll("_", " ")}</span>}
   </span>
 }

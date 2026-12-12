@@ -104,6 +104,9 @@ globalThis.fetch = async (input, init) => {
     if (body.query.includes("trending: Page")) {
       return Response.json({ data: { trending: { media: [media] }, popular: { media: [] }, airing: { media: [] }, upcoming: { media: [] }, top: { media: [] } } })
     }
+    if (body.variables?.id === 212888) return Response.json({ data: { Media: {
+      ...media, id: 212888, idMal: 64340, title: { english: "Overgeared" }, externalLinks: [],
+    } } })
     return Response.json({ data: { Media: media } })
   }
   if (url === "https://api.jikan.moe/v4/anime/1/videos/episodes?page=1") {
@@ -167,7 +170,10 @@ after(async () => {
 })
 
 function req(path, options) {
-  return fetch(base + path, options)
+  // Synchronous sync fixtures can pause this process past the server's idle timeout.
+  const headers = new Headers(options?.headers)
+  headers.set("Connection", "close")
+  return fetch(base + path, { ...options, headers })
 }
 
 function syncAnikoto(extraEnv = {}, args = []) {
@@ -269,17 +275,19 @@ test("the watch page only exposes eligible publisher links separately from playb
   assert.doesNotMatch(html, /tracking=1|netflix\.com\/title\/123|hulu\.com\/series\/info-only|untrusted\.example\/title/)
 })
 
-test("Overgeared keeps Crunchyroll first and can expose Anikoto episodes on both catalog IDs", async () => {
+test("Overgeared exposes Crunchyroll as an external publisher link only", async () => {
   for (const id of [212888, 1_000_064_340]) {
-    const episodes = await req(`/api/store/episodes?animeId=${id}`)
-    assert.ok((await episodes.json()).episodes.includes(1))
     const response = await req(`/api/store/sources?animeId=${id}&episode=1`)
+    assert.equal(response.status, 200)
     const { sources } = await response.json()
-    const official = sources.find(source => source.provider === "official")
-    assert.equal(official?.label, "Crunchyroll")
-    assert.equal(official?.type, "youtube")
-    assert.equal(official?.url, "https://www.youtube.com/watch?v=5LM0iTQrnP4")
+    assert.ok(!sources.some(source => source.label === "Crunchyroll"))
   }
+  const episode = await req("/watch/212888/1")
+  assert.equal(episode.status, 200)
+  const html = await episode.text()
+  assert.match(html, /Watch on publisher sites/)
+  assert.match(html, /href="https:\/\/www\.crunchyroll\.com\/series\/GT00384004\/overgeared"[^>]*>Crunchyroll<\/a>/)
+  assert.doesNotMatch(html, /crunchyroll\.com\/watch\/|5LM0iTQrnP4/)
 })
 
 test("automatic Anikoto lookup uses title search then confirms exact MAL ID before returning embeds", async () => {
@@ -297,7 +305,7 @@ test("automatic Anikoto lookup uses title search then confirms exact MAL ID befo
   assert.equal(detail.malId, 1)
   assert.equal(detail.episodes, 26)
   const summary = await req("/api/availability?ids=1:1")
-  assert.deepEqual(await summary.json(), { counts: { 1: { sub: 1, dub: 0 } } })
+  assert.deepEqual((await summary.json()).counts, { 1: { sub: 1, dub: 0 } })
 
   const page = await req(`/anime/${detail.id}`)
   assert.equal(page.status, 200)
@@ -318,7 +326,7 @@ test("automatic Anikoto lookup uses title search then confirms exact MAL ID befo
     "https://megaplay.buzz/stream/s-2/222/dub",
   ])
   const checked = await req("/api/availability?ids=1,1000000001:1")
-  assert.deepEqual(await checked.json(), { counts: { 1: { sub: 1, dub: 1 }, 1000000001: { sub: 1, dub: 1 } } })
+  assert.deepEqual((await checked.json()).counts, { 1: { sub: 1, dub: 1 }, 1000000001: { sub: 1, dub: 1 } })
 })
 
 test("concurrent Home reads share one ranking request without fetching episode lists or the summary feed", async () => {
@@ -337,7 +345,7 @@ test("concurrent Home reads share one ranking request without fetching episode l
   assert.match(html, />Month</)
   const panel = html.match(/<aside aria-labelledby="top-anime-title"[^>]*>[\s\S]*?<\/aside>/)?.[0] ?? ""
   assert.ok(panel.includes('href="/anime/1"') && panel.includes('Cowboy Bebop'))
-  assert.match(panel, /aria-label="Subbed episodes: 1, dubbed episodes: 1/)
+  assert.match(panel, /aria-label="Subbed episodes: 12, dubbed episodes: 8/)
   assert.match(panel, /href="\/discover\?q=Outside(?:%20|\+)Catalog"/)
   assert.doesNotMatch(html, /Official full episodes|Japanese animation from the Commons|Continue watching|#official-episodes/)
   assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
@@ -365,10 +373,18 @@ test("Home availability reads the SQLite snapshot without reaching Anikoto", asy
   assert.equal(first.status, 200)
   assert.equal(second.status, 200)
   const counts = { 1: { sub: 1, dub: 1 }, 2: { sub: 0, dub: 0 }, 987: { sub: null, dub: null } }
-  assert.deepEqual(await first.json(), { counts: { ...counts, 91000: { sub: 7, dub: null }, "-1": { sub: null, dub: null } } })
-  assert.deepEqual(await second.json(), { counts })
+  assert.deepEqual((await first.json()).counts, { ...counts, 91000: { sub: 7, dub: null }, "-1": { sub: null, dub: null } })
+  const now = Date.now()
+  const boundary = new Date(now)
+  boundary.setUTCHours(19, 0, 0, 0)
+  if (+boundary <= now) boundary.setUTCDate(boundary.getUTCDate() + 1)
+  assert.deepEqual(await second.json(), { counts, expiresAt: +boundary })
   assert.equal(await readFile(upstreamLog, "utf8"), before)
-  assert.equal((await req("/api/availability?ids=1,2,3,4,5,6,7")).status, 400)
+  const ids = Array.from({ length: 129 }, (_, index) => index + 1)
+  const batch = await req(`/api/availability?ids=${ids.slice(0, 128).join(",")}`)
+  assert.equal(batch.status, 200)
+  assert.equal(Object.keys((await batch.json()).counts).length, 128)
+  assert.equal((await req(`/api/availability?ids=${ids.join(",")}`)).status, 400)
 
   const db = new DatabaseSync(join(scratch, "test.sqlite"))
   try {
@@ -378,7 +394,7 @@ test("Home availability reads the SQLite snapshot without reaching Anikoto", asy
     ]
     db.prepare("INSERT INTO anikoto_cache VALUES (?, ?, ?, ?, ?, ?)").run(4, 4, "4444", JSON.stringify(episodes), Date.now(), Date.now())
     const saved = await req("/api/availability?ids=4:4")
-    assert.deepEqual(await saved.json(), { counts: { 4: { sub: 2, dub: 1 } } })
+    assert.deepEqual((await saved.json()).counts, { 4: { sub: 2, dub: 1 } })
     assert.equal(await readFile(upstreamLog, "utf8"), before)
   } finally {
     db.close()
@@ -406,7 +422,7 @@ test("daily sync preserves checked counts and the last complete snapshot", async
     const summary = db.prepare("SELECT dub_count AS dub, changed_at AS changed FROM anikoto_summary_snapshot WHERE mal_id = ?")
     assert.equal(summary.get(1).dub, 3)
     assert.equal(summary.get(2).changed, firstTime)
-    assert.deepEqual(await (await req("/api/availability?ids=1:1")).json(), { counts: { 1: { sub: 1, dub: 1 } } })
+    assert.deepEqual((await (await req("/api/availability?ids=1:1")).json()).counts, { 1: { sub: 1, dub: 1 } })
 
     const beforeDetail = await readFile(upstreamLog, "utf8")
     const page = await req("/anime/1")
