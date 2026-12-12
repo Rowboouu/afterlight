@@ -4,7 +4,7 @@ import { localRead } from "@/server/local-request"
 import { readCachedAnikotoAudioCounts } from "@/server/providers/anikoto"
 import { lastAnikotoSummarySync, readAnikotoAvailability } from "@/server/library/anikoto-availability"
 import { readAnikotoCache } from "@/server/library/db"
-import { getHostedSession } from "@/server/hosted/auth"
+import { getHostedIdentity } from "@/server/hosted/auth"
 import { hostedMode } from "@/server/hosted/config"
 import { getHostedAvailability, getHostedCachedMalIds, getHostedSummaryPublishedAt } from "@/server/hosted/anikoto"
 
@@ -23,7 +23,7 @@ function availabilityExpiresAt(now: number, publishedAt: number | undefined): nu
 
 export async function GET(request: NextRequest) {
   const hosted = hostedMode()
-  if (hosted && !await getHostedSession()) return NextResponse.json({ error: "Sign in to continue." }, { status: 401 })
+  if (hosted && !await getHostedIdentity()) return NextResponse.json({ error: "Sign in to continue." }, { status: 401, headers: { "Cache-Control": "private, no-store" } })
   if (!hosted && !localRead(request)) return NextResponse.json({ error: "Loopback request required." }, { status: 403 })
 
   const raw = request.nextUrl.searchParams.get("ids") ?? ""

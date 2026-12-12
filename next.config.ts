@@ -5,6 +5,9 @@ const config: NextConfig = {
   poweredByHeader: false,
   agentRules: false,
   experimental: { agentUpgrade: false },
+  outputFileTracingExcludes: {
+    "/*": ["./.env*", "./data/**/*", "./**/*.sqlite", "./**/*.sqlite-shm", "./**/*.sqlite-wal"],
+  },
   images: {
     maximumRedirects: 0,
     remotePatterns: [

@@ -1,9 +1,11 @@
 import type { AnimeDetail, Source } from '@/lib/contracts'
 import type { VideoProvider } from './types'
+import { readBoundedJson } from '../bounded-upstream'
 
 const apiUrl = 'https://commons.wikimedia.org/w/api.php'
 const allowedFileHost = 'upload.wikimedia.org'
 const timeoutMs = 4_000
+const maxResponseBytes = 512_000
 const cacheTtlMs = 60 * 60 * 1_000
 
 const films = [
@@ -89,7 +91,7 @@ async function lookupFile(title: string): Promise<string | undefined | null> {
       redirect: 'error',
     })
     if (!response.ok) return undefined
-    const payload = await response.json() as {
+    const payload = await readBoundedJson(response, maxResponseBytes, 'Wikimedia response too large or invalid') as {
       query?: { pages?: Array<{ imageinfo?: Array<{ url?: string; mime?: string; extmetadata?: { LicenseShortName?: { value?: string } } }> }> }
     }
     const info = payload.query?.pages?.[0]?.imageinfo?.[0]

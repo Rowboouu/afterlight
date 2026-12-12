@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { Suspense, use, useEffect, useMemo, useState } from 'react'
 import { Play, Star } from 'lucide-react'
 import type { AnimeDetail, EpisodeGrid, EpisodePreview as EpisodePreviewData } from '@/lib/contracts'
-import { loadEpisodeAvailability, preloadWatch, rememberWatchEpisodes } from '@/lib/watch-episodes'
+import { loadEpisodeAvailability, preloadWatch } from '@/lib/watch-episodes'
 import { CatalogPager } from './catalog-pager'
 import { LibraryQuickActions } from './library-quick-actions'
 import { PublisherLinks } from '@/components/playback/PublisherLinks'
@@ -93,7 +93,6 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
         const fallback = <EpisodeArtwork images={[officialArtwork[episode], artwork]} />
         return <Link className="group block w-full max-w-[22rem] overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--panel)] transition-colors hover:border-[var(--accent)]" href={`/watch/${animeId}/${episode}`} key={episode} prefetch={false}
           onNavigate={() => {
-            rememberWatchEpisodes(animeId, list)
             preloadWatch(animeId, episode)
           }}>
           <div className="relative isolate aspect-video overflow-hidden bg-linear-to-br from-neutral-800 to-neutral-950">

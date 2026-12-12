@@ -1,7 +1,9 @@
-import type { Progress, Settings, Source } from "./contracts"
+import type { Progress, Settings, Source, SourceAvailability } from "./contracts"
 
-type WatchPayload = { sources: Source[]; episodes?: number[]; settings: Settings; progress: Progress | null; anivexaPending?: boolean }
-type WatchData = WatchPayload & { episodes: number[] }
+type SourceUpdate = { sources: Source[]; status: SourceAvailability }
+type WatchData = SourceUpdate & { settings: Settings; progress: Progress | null; anivexaPending: boolean; serverTime: number; receivedAt: number }
+type WatchRequest = { initial: Promise<WatchData>; completion: Promise<SourceUpdate> }
+type WatchMessage = ({ type: "initial" } & Omit<WatchData, "receivedAt">) | ({ type: "sources" } & SourceUpdate)
 
 export type DeferredWatchData = { sources: Source[]; episodes: number[] }
 
@@ -13,19 +15,18 @@ export async function loadDeferredAnivexa(animeId: number, episode: number, sign
   return { sources: data.sources ?? [], episodes: data.episodes ?? [] }
 }
 
-const lists = new Map<number, { episodes: number[]; expiresAt: number }>()
 const availability = new Map<number, { episodes: number[]; expiresAt: number }>()
-const listLifetime = 5 * 60_000
 const maxLists = 32
-let nextWatch: { animeId: number; episode: number; expiresAt: number; request: Promise<WatchData> } | undefined
+let nextWatch: { animeId: number; episode: number; expiresAt: number; request: WatchRequest } | undefined
 
 export async function loadEpisodeAvailability(animeId: number, signal: AbortSignal, refresh = false): Promise<number[]> {
   signal.throwIfAborted()
   const saved = availability.get(animeId)
   if (!refresh && saved && saved.expiresAt > Date.now()) return saved.episodes
-  const response = await fetch(`/api/store/episodes?animeId=${animeId}`, { signal })
+  const response = await fetch(`/api/store/episodes?animeId=${animeId}&withStatus=1`, { signal })
   if (!response.ok) throw new Error('Could not check episode availability')
-  const { episodes } = await response.json() as { episodes: unknown }
+  const { episodes, status } = await response.json() as { episodes: unknown; status?: SourceAvailability }
+  if (status === "unavailable") throw new Error("Episode availability is temporarily unavailable")
   if (!Array.isArray(episodes)) throw new Error('Invalid episode list')
   const numbers = episodes.filter(number => Number.isSafeInteger(number) && number >= 1 && number <= 10_000)
   availability.delete(animeId)
@@ -37,49 +38,53 @@ export async function loadEpisodeAvailability(animeId: number, signal: AbortSign
   return numbers
 }
 
-export function readWatchEpisodes(animeId: number) {
-  const stored = lists.get(animeId)
-  if (stored && stored.expiresAt > Date.now()) return stored.episodes
-  lists.delete(animeId)
+function fetchWatch(animeId: number, episode: number, signal: AbortSignal): WatchRequest {
+  const initial = Promise.withResolvers<WatchData>()
+  const completion = (async () => {
+    const query = new URLSearchParams({ animeId: String(animeId), episode: String(episode), stream: "1" })
+    const response = await fetch(`/api/store/watch?${query}`, { signal })
+    if (!response.ok || !response.body) throw new Error("Could not load episode")
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ""
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) throw new Error("Episode source lookup was interrupted")
+        buffer += value
+        for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+          const message = JSON.parse(buffer.slice(0, end)) as WatchMessage
+          buffer = buffer.slice(end + 1)
+          if (message.type === "initial") {
+            initial.resolve({ ...message, receivedAt: performance.now() })
+            if (message.status !== "pending") return message
+          } else {
+            return message
+          }
+        }
+      }
+    } finally {
+      void reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+  })()
+  void completion.catch(initial.reject)
+  return { initial: initial.promise, completion }
 }
 
-export function rememberWatchEpisodes(animeId: number, episodes: number[]) {
-  lists.delete(animeId)
-  if (!episodes.length) return
-  lists.set(animeId, { episodes, expiresAt: Date.now() + listLifetime })
-  if (lists.size > maxLists) {
-    const oldest = lists.keys().next()
-    if (!oldest.done) lists.delete(oldest.value)
-  }
-}
-
-async function fetchWatch(animeId: number, episode: number, signal: AbortSignal, episodes?: number[]): Promise<WatchData> {
-  const cached = readWatchEpisodes(animeId)
-  const known = episodes ?? (cached?.includes(episode) ? cached : undefined)
-  const query = new URLSearchParams({ animeId: String(animeId), episode: String(episode) })
-  query.set("deferAnivexa", "1")
-  if (known) query.set("includeEpisodes", "0")
-  const response = await fetch(`/api/store/watch?${query}`, { signal })
-  if (!response.ok) throw new Error("Could not load episode")
-  const data = await response.json() as WatchPayload
-  if (!known && data.episodes) rememberWatchEpisodes(animeId, data.episodes)
-  return { ...data, episodes: known ?? data.episodes ?? [] }
-}
-
-export function preloadWatch(animeId: number, episode: number, episodes?: number[]) {
+export function preloadWatch(animeId: number, episode: number) {
   if (nextWatch?.animeId === animeId && nextWatch.episode === episode && nextWatch.expiresAt > Date.now()) return
-  const request = fetchWatch(animeId, episode, AbortSignal.timeout(30_000), episodes)
+  const request = fetchWatch(animeId, episode, AbortSignal.timeout(30_000))
   nextWatch = { animeId, episode, expiresAt: Date.now() + 30_000, request }
-  void request.catch(() => {
+  void request.initial.catch(() => {
     if (nextWatch?.request === request) nextWatch = undefined
   })
 }
 
-export function loadWatch(animeId: number, episode: number, signal: AbortSignal, episodes?: number[]) {
+export function loadWatch(animeId: number, episode: number, signal: AbortSignal) {
   const preload = nextWatch
   if (preload?.animeId === animeId && preload.episode === episode && preload.expiresAt > Date.now()) {
     nextWatch = undefined
     return preload.request
   }
-  return fetchWatch(animeId, episode, signal, episodes)
+  return fetchWatch(animeId, episode, signal)
 }

@@ -46,6 +46,7 @@ before(async () => {
     ANIME_DB_PATH: join(scratch, "test.sqlite"),
     AFTERLIGHT_TEST_UPSTREAM_LOG: upstreamLog,
     AFTERLIGHT_TEST_SCHEDULE_LOG: scheduleLog,
+    AFTERLIGHT_TEST_STREAM_RELEASE: join(scratch, "stream-release"),
     NEXT_TELEMETRY_DISABLED: "1",
     __NEXT_PRIVATE_STANDALONE_CONFIG: JSON.stringify(config),
   }
@@ -65,7 +66,8 @@ before(async () => {
   base = `http://127.0.0.1:${port}`
   fixture = join(scratch, "upstream-fixtures.mjs")
   await writeFile(fixture, `
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync } from "node:fs"
+import { setTimeout as wait } from "node:timers/promises"
 const originalFetch = globalThis.fetch
 const series = (malId, streamId) => ({ data: { anime: { mal_id: malId }, episodes: [
   { number: 1, embed_url: { sub: "https://megaplay.buzz/stream/s-2/" + streamId + "/sub", dub: "https://megaplay.buzz/stream/s-2/" + streamId + "/dub" } },
@@ -142,6 +144,9 @@ globalThis.fetch = async (input, init) => {
     if (body.query.includes("trending: Page")) {
       return Response.json({ data: { trending: { media: [media] }, popular: { media: [] }, airing: { media: [] }, upcoming: { media: [] }, top: { media: [] } } })
     }
+    if (body.variables?.id === 812350) return Response.json({ data: { Media: {
+      ...media, id: 812350, idMal: 812350, title: { english: "Slow source fixture" }, externalLinks: [],
+    } } })
     if (body.variables?.id === 212888) return Response.json({ data: { Media: {
       ...media, id: 212888, idMal: 64340, title: { english: "Overgeared" }, externalLinks: [],
     } } })
@@ -164,6 +169,10 @@ globalThis.fetch = async (input, init) => {
     } })
   }
   if (url.startsWith("https://anikototvapi.vercel.app/api/search?keyword=")) {
+    if (new URL(url).searchParams.get("keyword") === "Slow source fixture") {
+      while (!existsSync(process.env.AFTERLIGHT_TEST_STREAM_RELEASE)) await wait(20, undefined, { signal: init.signal })
+      return Response.json({ results: { data: [] } })
+    }
     appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "search\\n")
     return Response.json({ results: { data: [
       { animeId: "1570", title: "Cowboy Bebop", japaneseTitle: "カウボーイビバップ" },
@@ -213,6 +222,13 @@ function req(path, options) {
   headers.set("Connection", "close")
   return fetch(base + path, { ...options, headers })
 }
+
+test("production route traces exclude private local runtime data", async () => {
+  for (const route of ["store/[...action]", "media/[id]"]) {
+    const { files } = JSON.parse(await readFile(`.next/server/app/api/${route}/route.js.nft.json`, "utf8"))
+    assert.ok(files.every(file => !/(?:^|\/)data\/anime\.sqlite(?:$|-)|(?:^|\/)\.env(?:$|\.)/.test(file)))
+  }
+})
 
 function syncAnikoto(extraEnv = {}, args = []) {
   return spawnSync(process.execPath, ["--import", pathToFileURL(fixture).href, "scripts/sync-anikoto.mjs", ...args], {
@@ -616,6 +632,57 @@ test("recent history keeps the last played episode per anime and retains the ful
     assert.doesNotMatch(home, /aria-label="Watch Cowboy Bebop, episode 2"/)
   } finally {
     assert.equal((await mutate("history?animeId=1", "DELETE")).status, 200)
+  }
+})
+
+test("progress revisions reject late saves and retain a deliberate backward seek", async () => {
+  const anime = { id: 812351, title: "Revision fixture", genres: [] }
+  const at = Date.now()
+  try {
+    for (const [position, sequence] of [[50, 1], [15, 3], [75, 2]]) {
+      const revision = `${at}:${"a".repeat(32)}:${String(sequence).padStart(10, "0")}`
+      assert.equal((await mutate("progress", "PUT", { anime, episode: 1, position, duration: 100, revision })).status, 200)
+    }
+    const { progress } = await (await req("/api/store/progress?animeId=812351&episode=1")).json()
+    assert.equal(progress.position, 15)
+    const scoped = await (await req("/api/store/library?tab=history&page=1")).json()
+    assert.ok(scoped.items.some(item => item.anime.id === anime.id && item.position === 15))
+    assert.equal(scoped.entries, undefined)
+  } finally {
+    await mutate("history?animeId=812351", "DELETE")
+  }
+})
+
+test("watch streams a configured source before an upstream lookup completes", async () => {
+  const id = "12345678-1234-4123-8123-123456789012"
+  const saved = await mutate("providers", "PUT", {
+    id, animeId: 812350, episode: 1, label: "Fixture stream", type: "mp4", url: "https://media.example/stream.mp4",
+  })
+  assert.equal(saved.status, 200)
+  try {
+    const response = await req("/api/store/watch?animeId=812350&episode=1&stream=1", { signal: AbortSignal.timeout(5000) })
+    assert.match(response.headers.get("content-type"), /application\/x-ndjson/)
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let first = ""
+    while (!first.includes("\n")) {
+      const chunk = await reader.read()
+      assert.equal(chunk.done, false)
+      first += chunk.value
+    }
+    const initial = JSON.parse(first.split("\n", 1)[0])
+    assert.equal(initial.status, "pending")
+    assert.deepEqual(initial.sources.map(source => source.id), [id])
+    await writeFile(testEnv.AFTERLIGHT_TEST_STREAM_RELEASE, "", "utf8")
+    let final = first.slice(first.indexOf("\n") + 1)
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      final += chunk.value
+    }
+    assert.equal(JSON.parse(final.trim()).status, "ready")
+  } finally {
+    await writeFile(testEnv.AFTERLIGHT_TEST_STREAM_RELEASE, "", "utf8")
+    await mutate(`providers?id=${id}`, "DELETE")
   }
 })
 

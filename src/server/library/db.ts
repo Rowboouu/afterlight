@@ -6,15 +6,34 @@ import { drizzle } from 'drizzle-orm/node-sqlite';
 let sqliteInstance: DatabaseSync | undefined;
 let dbInstance: ReturnType<typeof drizzle> | undefined;
 
+export function initializeLocalDatabase(client: DatabaseSync, root: string) {
+  client.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
+  for (const migration of ['0000_init', '0001_anikoto_cache', '0002_anikoto_availability']) {
+    client.exec(readFileSync(resolve(root, 'drizzle', `${migration}.sql`), 'utf8'));
+  }
+  const hasRevision = () => Boolean(client.prepare("SELECT 1 FROM pragma_table_info('progress') WHERE name = 'revision'").get());
+  if (hasRevision()) return;
+  client.exec("BEGIN IMMEDIATE");
+  try {
+    if (!hasRevision()) client.exec("ALTER TABLE progress ADD COLUMN revision TEXT");
+    client.exec("COMMIT");
+  } catch (error) {
+    client.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 function getSqlite(): DatabaseSync {
   if (sqliteInstance) return sqliteInstance;
   const dbPath = resolve(/* turbopackIgnore: true */ process.env.ANIME_DB_PATH ?? resolve(process.cwd(), 'data/anime.sqlite'));
   mkdirSync(dirname(dbPath), { recursive: true });
-  const client = new DatabaseSync(dbPath);
-  client.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
-  client.exec(readFileSync(resolve(process.cwd(), 'drizzle/0000_init.sql'), 'utf8'));
-  client.exec(readFileSync(resolve(process.cwd(), 'drizzle/0001_anikoto_cache.sql'), 'utf8'));
-  client.exec(readFileSync(resolve(process.cwd(), 'drizzle/0002_anikoto_availability.sql'), 'utf8'));
+  const client = new DatabaseSync(/* turbopackIgnore: true */ dbPath);
+  try {
+    initializeLocalDatabase(client, process.cwd());
+  } catch (error) {
+    client.close();
+    throw error;
+  }
   sqliteInstance = client;
   return client;
 }

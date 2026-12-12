@@ -1,5 +1,6 @@
 import type { Item, Source } from '@/lib/contracts'
 import type { VideoProvider } from './types'
+import { readBoundedJson } from '../bounded-upstream'
 
 const timeoutMs = 4_000
 const maxResponseBytes = 512_000
@@ -90,24 +91,19 @@ async function episodeSources(wrapper: Wrapper, label: string, animeId: number, 
   const episodeId = config?.manifest[String(animeId)]?.[String(episode)]
   if (!config || !episodeId) return []
 
-  try {
-    const endpoint = wrapper === 'consumet'
-      ? new URL(`/anime/${config.catalog}/watch/${encodeURIComponent(episodeId)}`, config.origin)
-      : new URL('/api/v2/hianime/episode/sources', config.origin)
-    if (wrapper === 'hianime') endpoint.searchParams.set('animeEpisodeId', episodeId)
-    const response = await fetch(endpoint, {
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { accept: 'application/json' },
-      redirect: 'error',
-    })
-    if (!response.ok) return []
-    const declaredLength = Number(response.headers.get('content-length'))
-    if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) return []
-    const body = await response.text()
-    if (body.length > maxResponseBytes) return []
-    const payload: unknown = JSON.parse(body)
-    return normalizeSources(payload, wrapper, label, animeId, episode, config.mediaHosts)
-  } catch { return [] }
+  const endpoint = wrapper === 'consumet'
+    ? new URL(`/anime/${config.catalog}/watch/${encodeURIComponent(episodeId)}`, config.origin)
+    : new URL('/api/v2/hianime/episode/sources', config.origin)
+  if (wrapper === 'hianime') endpoint.searchParams.set('animeEpisodeId', episodeId)
+  const response = await fetch(endpoint, {
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: { accept: 'application/json' },
+    redirect: 'error',
+  })
+  if (response.status === 404) return []
+  if (!response.ok) throw new Error('Community wrapper unavailable')
+  const payload = await readBoundedJson(response, maxResponseBytes, 'Community wrapper response too large')
+  return normalizeSources(payload, wrapper, label, animeId, episode, config.mediaHosts)
 }
 
 function wrapperProvider(wrapper: Wrapper, label: string): VideoProvider {

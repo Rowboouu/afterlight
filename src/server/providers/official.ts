@@ -43,12 +43,21 @@ export const officialProvider: VideoProvider = {
   label: "Official YouTube",
   match: anime => Boolean(findTitle(anime.id)) || automaticYouTubeEnabled(anime.id),
   async episodes(anime) {
-    return episodeNumbers(anime.id, await automaticYouTubeEpisodes(anime.id))
+    try {
+      return episodeNumbers(anime.id, await automaticYouTubeEpisodes(anime.id))
+    } catch (error) {
+      const bundled = episodeNumbers(anime.id, [])
+      if (bundled.length) return bundled
+      throw error
+    }
   },
   async resolve(anime, episode) {
     const title = findTitle(anime.id)
-    const discovered = (await automaticYouTubeEpisodes(anime.id)).filter(entry => entry.number === episode)
     const legacy = title?.episodes.find(item => item.number === episode)
+    const discovered = (await automaticYouTubeEpisodes(anime.id).catch(error => {
+      if (legacy) return []
+      throw error
+    })).filter(entry => entry.number === episode)
     const entries = new Map(discovered.map(entry => [entry.videoId, entry]))
     if (!entries.size && title && legacy) entries.set(legacy.videoId, { ...legacy, publisher: title.publisher })
     return [...entries.values()].map(entry => ({

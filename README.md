@@ -42,6 +42,8 @@ The database defaults to `data/anime.sqlite`. To set a different location, copy 
 
 For an existing deployment, apply pending migrations with `pnpm.cmd supabase db push --remote` before deploying the matching code. New hosted accounts start with empty libraries. Local media folders, custom streaming sources, and personal data saved in SQLite are available in local mode.
 
+The library reads and ordered progress saves require the hosted library-query and account-data migrations. Account-data constraints apply to writes while retaining older rows. Opening the local SQLite database applies the progress revision column automatically.
+
 ### Hosted authentication security
 
 - New passwords must contain at least 15 characters and may use at most 72 UTF-8 bytes (the bcrypt input limit). This app-side minimum applies when setting or resetting a password. Existing passwords remain accepted for sign-in. In Supabase, open **Authentication → Sign In / Providers → Email** and set the minimum password length to **15** to cover password changes made directly through Supabase. [Password security](https://supabase.com/docs/guides/auth/password-security)
@@ -122,7 +124,7 @@ The details and watch pages build their initial episode lists from saved counts 
 
 Implement `VideoProvider` from `src/server/providers/types.ts` and register it in `src/server/providers/index.ts`. Providers identify matching anime, enumerate available episodes, resolve ordered sources, and report health. Return `Source` records from `src/lib/contracts.ts` with a stable ID, provider ID, label, URL, and media type. Quality, audio language, subtitles, and optional time segments use the same contract for every provider. Ranges are seconds from the start of the episode. Use an opaque same-origin URL for local media or an authorized browser-playable URL for remote media. Contain secrets in server-side configuration.
 
-The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local provider limits reads to indexed files within the currently configured root and rechecks real paths before serving ranges. The Commons provider resolves public-domain Japanese animation files through Wikimedia Commons. The watch page loads up to five initial sources and can add up to five Anivexa sources as they arrive. The local server binds to loopback.
+The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local index runs in a worker and replaces its rows in one transaction. Local media ranges come from an opened file handle checked against the configured root. The Commons provider resolves public-domain Japanese animation files through Wikimedia Commons. The watch page streams available sources ahead of slower providers and loads episode availability separately. Set `AFTERLIGHT_PROVIDER_TIMINGS=1` to include timings for successful and empty provider lookups in server logs. Failed provider lookups are logged by default.
 
 #### Community wrappers
 
@@ -153,7 +155,8 @@ AFTERLIGHT_STREAM_HOSTS=media.example
 - `GET /api/availability?ids=1:1,97940:9253` for up to six AniList:MyAnimeList ID pairs (bare AniList IDs are also accepted)
 - `GET` and `PUT /api/store/library`, `GET` and `DELETE /api/store/history`
 - `GET /api/store/progress?animeId=…&episode=…`, `PUT /api/store/progress`
-- `GET /api/store/watch?animeId=…&episode=…` for the watch page payload. Use `includeEpisodes=0` when the episode list is already loaded. With `deferAnivexa=1`, `anivexaPending` indicates whether Anivexa is available for a separate lookup.
+- `GET /api/store/library?tab=watchlist&page=1` for paginated library reads. Tabs include `watchlist`, `favorites`, and `history`. Use `status` to filter the watchlist and `pageSize` to set a size from 1 to 100.
+- `GET /api/store/watch?animeId=…&episode=…&stream=1` returns newline-delimited JSON. The first message contains settings, progress, and sources ready within the initial lookup budget. A pending result is followed by the final source list. The JSON watch endpoint also supports `includeEpisodes=0` and `deferAnivexa=1`.
 - `GET /api/store/episodes?animeId=…`, `GET /api/store/sources?animeId=…&episode=…`. Add `provider=anivexa` to the sources request for the deferred sources and episode list.
 - `GET` and `PUT /api/store/settings`, `GET /api/store/providers`
 - In local mode, use `PUT` and `DELETE /api/store/providers` for custom sources, `POST /api/store/index` to scan files, and `GET /api/media/{opaqueId}` to play them.

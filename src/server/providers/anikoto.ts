@@ -5,10 +5,13 @@ import { anikotoSummaryChangedSince, takeAnikotoRequestSlot, writeVerifiedAnikot
 import { readAnikotoCache, sqlite, writeAnikotoCache, type AnikotoCacheRow } from '../library/db'
 import { hostedMode } from '../hosted/config'
 import { getHostedEpisodeCache, hostedSummaryChangedSince, saveHostedAnikotoCheck, takeHostedAnikotoRequestSlot } from '../hosted/anikoto'
+import { readBoundedJson } from '../bounded-upstream'
 
 const searchUrl = 'https://anikototvapi.vercel.app/api/search?keyword='
 const apiBase = 'https://anikotoapi.site/series/'
 const timeoutMs = 10_000
+const maxSearchResponseBytes = 512_000
+const maxSeriesResponseBytes = 2_000_000
 const cacheTtlMs = 5 * 60 * 1_000
 const maxStaleMs = 24 * 60 * 60 * 1_000
 const failureTtlMs = 15_000
@@ -23,7 +26,7 @@ interface ApiEpisode {
 }
 interface EpisodeData { number: number; sub?: string; dub?: string }
 interface SeriesCandidate { animeId: string; title: string; japaneseTitle: string }
-interface CachedEpisodes { expiresAt: number; episodes: EpisodeData[] | undefined; refreshFailed?: boolean }
+interface CachedEpisodes { expiresAt: number; episodes: EpisodeData[] | undefined; refreshFailed?: boolean; unavailable?: boolean }
 
 const cache = new Map<number, CachedEpisodes>()
 const pending = new Map<number, Promise<EpisodeData[] | undefined>>()
@@ -134,7 +137,7 @@ async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> {
     seriesRetryAt = Number.isFinite(until) ? Math.max(Date.now() + 1_000, until) : Date.now() + 120_000
   }
   if (!response.ok) throw new Error(`Anikoto returned ${response.status}`)
-  return response.json()
+  return readBoundedJson(response, isSeries ? maxSeriesResponseBytes : maxSearchResponseBytes, 'Anikoto response too large or invalid')
 }
 
 function parseCandidates(payload: unknown): SeriesCandidate[] {
@@ -181,6 +184,7 @@ async function discoverEpisodes(animeId: number, signal: AbortSignal): Promise<{
   if (!titles.length) return undefined
 
   let requests = 0
+  let upstreamFailed = false
   const checked = new Set<string>()
   for (const title of titles) {
     if (requests >= maxRequests || signal.aborted) break
@@ -188,7 +192,10 @@ async function discoverEpisodes(animeId: number, signal: AbortSignal): Promise<{
     try {
       requests++
       found = parseCandidates(await fetchJson(`${searchUrl}${encodeURIComponent(title)}`, signal))
-    } catch { continue }
+    } catch {
+      upstreamFailed = true
+      continue
+    }
     const ordered = [...new Map(found.map(candidate => [candidate.animeId, candidate])).values()]
       .filter(candidate => !checked.has(candidate.animeId))
       .sort((a, b) => titleScore(b, [title]) - titleScore(a, [title]))
@@ -201,9 +208,10 @@ async function discoverEpisodes(animeId: number, signal: AbortSignal): Promise<{
         requests++
         const episodes = parseVerifiedEpisodes(await fetchJson(`${apiBase}${candidate.animeId}`, signal), identity.malId)
         if (episodes !== undefined) return { seriesId: candidate.animeId, malId: identity.malId, episodes }
-      } catch { /* Try another candidate while the shared deadline remains. */ }
+      } catch { upstreamFailed = true }
     }
   }
+  if (upstreamFailed || signal.aborted) throw new Error('Anikoto episode discovery was incomplete')
   return undefined
 }
 
@@ -231,6 +239,7 @@ function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined
   if (existing) return existing
   const request = (async () => {
     const deadline = AbortSignal.timeout(timeoutMs)
+    let unavailable = false
     try {
       if (persisted && /^[1-9]\d{0,11}$/.test(persisted.seriesId)) {
         const episodes = parseVerifiedEpisodes(await fetchJson(`${apiBase}${persisted.seriesId}`, deadline), persisted.malId)
@@ -244,9 +253,10 @@ function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined
         await saveVerifiedEpisodes(animeId, result.malId, result.seriesId, result.episodes)
         return result.episodes
       }
-    } catch { /* Reuse the last confirmed episodes while the provider recovers. */ }
+    } catch { unavailable = true }
     finally { pending.delete(animeId) }
-    boundedCacheSet(animeId, { episodes: stale, expiresAt: Date.now() + failureTtlMs, refreshFailed: true })
+    boundedCacheSet(animeId, { episodes: stale, expiresAt: Date.now() + failureTtlMs, refreshFailed: true, unavailable })
+    if (unavailable && !stale) throw new Error('Anikoto is temporarily unavailable')
     return stale
   })()
   pending.set(animeId, request)
@@ -259,7 +269,7 @@ async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<Ep
   // Watch source lookups can use a fresh process-local result directly. Detail
   // discovery opts into waitForRefresh and still checks the persisted summary
   // marker before reusing that result.
-  if (!waitForRefresh && cached && cached.expiresAt > now) return cached.episodes
+  if (!waitForRefresh && cached && cached.expiresAt > now) return cachedEpisodes(cached)
   let read = storedReads.get(animeId)
   if (!read) {
     read = Promise.resolve().then(async () => {
@@ -274,7 +284,7 @@ async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<Ep
   }
   const { persisted, summaryChanged } = await read
   const currentCached = cache.get(animeId)
-  if (currentCached && currentCached.expiresAt > Date.now() && (!summaryChanged || currentCached.refreshFailed)) return currentCached.episodes
+  if (currentCached && currentCached.expiresAt > Date.now() && (!summaryChanged || currentCached.refreshFailed)) return cachedEpisodes(currentCached)
   if (currentCached) cache.delete(animeId)
 
   const age = persisted ? now - persisted.checkedAt : Infinity
@@ -288,6 +298,11 @@ async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<Ep
   if (waitForRefresh || !stored) return refresh
   if (hostedMode()) after(async () => { await refresh })
   return stored
+}
+
+function cachedEpisodes(cached: CachedEpisodes) {
+  if (cached.unavailable && !cached.episodes) throw new Error('Anikoto is temporarily unavailable')
+  return cached.episodes
 }
 
 export function canLookupAnikoto(animeId: number): boolean {

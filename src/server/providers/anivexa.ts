@@ -2,6 +2,7 @@ import type { Item, Source } from '@/lib/contracts'
 import { FLIXCLOUD_EMBED_HOST, flixCloudEmbedUrl } from '@/lib/community-embed'
 import type { VideoProvider } from './types'
 import { hostedMode } from '../hosted/config'
+import { readBoundedJson } from '../bounded-upstream'
 
 type Upstream = 'reanime' | 'animegg'
 type Audio = 'sub' | 'dub'
@@ -80,11 +81,7 @@ async function readJson(url: URL, timeout = timeoutMs, signal?: AbortSignal): Pr
     redirect: 'error',
   })
   if (!response.ok) throw new Error('Anivexa request failed')
-  const declaredLength = Number(response.headers.get('content-length'))
-  if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) throw new Error('Anivexa response too large')
-  const body = await response.text()
-  if (body.length > maxResponseBytes) throw new Error('Anivexa response too large')
-  return JSON.parse(body) as unknown
+  return readBoundedJson(response, maxResponseBytes, 'Anivexa response too large')
 }
 
 async function discover(config: NonNullable<ReturnType<typeof configuration>>, upstream: Upstream, animeId: number): Promise<EpisodeList> {

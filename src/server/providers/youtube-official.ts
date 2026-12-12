@@ -117,5 +117,5 @@ export async function automaticYouTubeEpisodes(animeId: number): Promise<Officia
     recentEpisodes.set(titleKey, { episodes, expiresAt: Date.now() + lookupSeconds * 1_000 })
     if (recentEpisodes.size > maxCachedTitles) recentEpisodes.delete(recentEpisodes.keys().next().value!)
     return episodes
-  }).catch(() => [])
+  })
 }

@@ -1,4 +1,5 @@
 import * as store from '../src/server/library/anikoto-availability.ts';
+import { readBoundedJson } from '../src/server/bounded-upstream.ts';
 import { createSummaryAccumulator, parseSummaryPage, summaryFeedUrl, summaryPageDelayMs, summaryPageSize, summaryRetryDelay } from '../src/server/providers/anikoto-summary-feed.ts';
 
 const timeoutMs = 15_000;
@@ -28,7 +29,7 @@ async function fetchPage(page, deadline) {
       await pause(Math.min(2_000 * 2 ** attempt, maxBackoffMs), deadline);
       continue;
     }
-    if (response.ok) return parseSummaryPage(await response.json(), page);
+    if (response.ok) return parseSummaryPage(await readBoundedJson(response, 512_000, 'Anikoto summary response is invalid or too large'), page);
     if (attempt >= maxRetries || ![408, 425, 429, 500, 502, 503, 504].includes(response.status)) {
       throw new Error(`Anikoto returned HTTP ${response.status} on page ${page}`);
     }

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { isIP } from "node:net"
 import { isAbsolute } from "node:path"
-import { and, desc, eq, lt } from "drizzle-orm"
-import { db } from "./db.ts"
+import { and, desc, eq, isNull, lt, or } from "drizzle-orm"
+import { db, sqlite } from "./db.ts"
 import { configuredSources as sourceTable, libraryEntries, progress, settings } from "./schema.ts"
-import type { ConfiguredSource, Item, LibraryEntry, LibraryStatus, Progress, Settings } from "@/lib/contracts"
+import type { ConfiguredSource, Item, LibraryEntry, LibraryFlags, LibraryStatus, Progress, Settings } from "@/lib/contracts"
 import { youtubeVideoId } from "../../lib/youtube.ts"
 import { isAnimeId } from "../../lib/anime-id.ts"
 
@@ -18,11 +18,12 @@ const shortText = (value: unknown, length: number) => typeof value === "string" 
 const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : undefined
 
 function image(value: unknown) {
-  if (typeof value !== "string") return undefined
+  if (typeof value !== "string" || value.length > 2500) return undefined
   if (["/big-buck-bunny-poster.jpg", "/big-buck-bunny-banner.png", "/namakura-gatana.jpg", "/taros-train.jpg"].includes(value)) return value
   try {
     const url = new URL(value)
-    return url.protocol === "https:" && ["s4.anilist.co", "cdn.myanimelist.net"].includes(url.hostname) ? url.href : undefined
+    return url.protocol === "https:" && !url.username && !url.password && !url.port &&
+      ["s4.anilist.co", "cdn.myanimelist.net"].includes(url.hostname) ? url.href : undefined
   } catch {
     return undefined
   }
@@ -50,6 +51,18 @@ export function getLibrary(): { entries: LibraryEntry[]; history: Progress[] } {
   }
 }
 
+export function getLibraryFlags(): LibraryFlags[] {
+  const rows = db.select({ animeId: libraryEntries.animeId, status: libraryEntries.status, favorite: libraryEntries.favorite }).from(libraryEntries).all()
+  return rows.map(row => ({ animeId: row.animeId, status: (row.status ?? undefined) as LibraryStatus | undefined, favorite: Boolean(row.favorite) }))
+}
+
+export function getSavedAnime(animeId: number): Item | undefined {
+  const entry = db.select({ anime: libraryEntries.animeJson }).from(libraryEntries).where(eq(libraryEntries.animeId, animeId)).get()
+  const saved = entry ?? db.select({ anime: progress.animeJson }).from(progress).where(eq(progress.animeId, animeId))
+    .orderBy(desc(progress.updatedAt), progress.episode).get()
+  return saved ? animeSnapshot(JSON.parse(saved.anime)) : undefined
+}
+
 function toProgress(row: typeof progress.$inferSelect): Progress {
   return { anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt }
 }
@@ -57,6 +70,51 @@ function toProgress(row: typeof progress.$inferSelect): Progress {
 export function getHistory(limit?: number): Progress[] {
   const query = db.select().from(progress).orderBy(desc(progress.updatedAt), progress.animeId, progress.episode)
   return (limit === undefined ? query : query.limit(limit)).all().map(toProgress)
+}
+
+export type LibraryPageTab = "watchlist" | "favorites" | "history"
+export type LibraryPageRequest = { tab: LibraryPageTab; status?: LibraryStatus | "all"; page: number; pageSize?: number }
+export type LibraryPage = { items: (LibraryEntry | Progress)[]; total: number; page: number; pageSize: number }
+
+/** Read only the latest episode for each series directly from SQLite. */
+export function getRecentHistory(limit = 12): Progress[] {
+  const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+  const rows = sqlite.prepare(`SELECT anime_json AS animeJson, episode, position, duration, updated_at AS updatedAt
+    FROM progress AS p
+    WHERE NOT EXISTS (
+      SELECT 1 FROM progress AS newer
+      WHERE (
+        newer.anime_id = p.anime_id OR (
+          json_extract(newer.anime_json, '$.malId') IS NOT NULL
+          AND json_extract(p.anime_json, '$.malId') IS NOT NULL
+          AND json_extract(newer.anime_json, '$.malId') = json_extract(p.anime_json, '$.malId')
+        )
+      ) AND (newer.updated_at > p.updated_at OR (newer.updated_at = p.updated_at AND (
+        newer.anime_id < p.anime_id OR (newer.anime_id = p.anime_id AND newer.episode < p.episode)
+      )))
+    )
+    ORDER BY p.updated_at DESC, p.anime_id, p.episode
+    LIMIT ?`).all(boundedLimit) as { animeJson: string; episode: number; position: number; duration: number; updatedAt: number }[]
+  return rows.map(row => ({ anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt }))
+}
+
+export function getLibraryPage(request: LibraryPageRequest): LibraryPage {
+  const pageSize = Math.max(1, Math.min(100, Math.floor(request.pageSize ?? 24)))
+  const page = Math.max(1, Math.floor(request.page))
+  const offset = (page - 1) * pageSize
+  if (request.tab === "history") {
+    const count = sqlite.prepare("SELECT COUNT(*) AS count FROM progress").get() as { count: number }
+    const rows = sqlite.prepare(`SELECT anime_json AS animeJson, episode, position, duration, updated_at AS updatedAt
+      FROM progress ORDER BY updated_at DESC, anime_id, episode LIMIT ? OFFSET ?`).all(pageSize, offset) as { animeJson: string; episode: number; position: number; duration: number; updatedAt: number }[]
+    return { items: rows.map(row => ({ anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt })), total: count.count, page, pageSize }
+  }
+  const filteredStatus = request.tab === "watchlist" && request.status && request.status !== "all" ? request.status : undefined
+  const where = request.tab === "favorites" ? "favorite = 1" : filteredStatus ? "status = ? AND (status IS NOT NULL OR favorite = 1)" : "(status IS NOT NULL OR favorite = 1)"
+  const params = filteredStatus ? [filteredStatus] : []
+  const count = sqlite.prepare(`SELECT COUNT(*) AS count FROM library_entries WHERE ${where}`).get(...params) as { count: number }
+  const rows = sqlite.prepare(`SELECT anime_json AS animeJson, status, favorite, updated_at AS updatedAt FROM library_entries WHERE ${where} ORDER BY updated_at DESC, anime_id LIMIT ? OFFSET ?`)
+    .all(...params, pageSize, offset) as { animeJson: string; status: LibraryStatus | null; favorite: number; updatedAt: number }[]
+  return { items: rows.map(row => ({ anime: JSON.parse(row.animeJson), status: row.status ?? undefined, favorite: Boolean(row.favorite), updatedAt: row.updatedAt })), total: count.count, page, pageSize }
 }
 
 export function validateLibraryChange(status?: LibraryStatus | null, favorite?: boolean) {
@@ -86,11 +144,23 @@ export function validateEpisodeStart(episode: number) {
   if (!validEpisode(episode)) throw new Error("Invalid playback progress.")
 }
 
-export function putProgress(item: Item, episode: number, position: number, duration: number) {
+export function validateProgressRevision(revision: unknown): string | undefined {
+  if (revision === undefined) return undefined
+  if (typeof revision !== "string" || !/^\d{13}:[a-f0-9]{32}:\d{10}$/.test(revision) ||
+      Number(revision.slice(0, 13)) > Date.now() + 60_000) throw new Error("Invalid playback revision.")
+  return revision
+}
+
+export function putProgress(item: Item, episode: number, position: number, duration: number, revision?: string) {
   const anime = animeSnapshot(item)
   validateProgress(episode, position, duration)
   const values = { animeJson: JSON.stringify(anime), position: Math.min(position, duration), duration, updatedAt: Date.now() }
-  db.insert(progress).values({ animeId: anime.id, episode, ...values }).onConflictDoUpdate({ target: [progress.animeId, progress.episode], set: values }).run()
+  const update = revision ? { ...values, revision } : values
+  db.insert(progress).values({ animeId: anime.id, episode, ...update }).onConflictDoUpdate({
+    target: [progress.animeId, progress.episode],
+    set: update,
+    setWhere: revision ? or(isNull(progress.revision), lt(progress.revision, revision)) : undefined,
+  }).run()
 }
 
 export function recordEpisodeStart(item: Item, episode: number) {

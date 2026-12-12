@@ -10,8 +10,10 @@ import {
 } from '../providers/anikoto-summary-feed'
 import { takeHostedAnikotoRequestSlot } from './anikoto'
 import { hostedAdmin } from './admin'
+import { readBoundedJson } from '../bounded-upstream'
 
 const requestTimeoutMs = 12_000
+const maxPageResponseBytes = 512_000
 const maxPageRetries = 5
 const maxPages = 500
 const slotRetryDelayMs = 25_000
@@ -55,7 +57,7 @@ async function fetchSummaryPage(pageNumber: number, deadline: number): Promise<S
 
   if (response.ok) {
     try {
-      return parseSummaryPage(await response.json(), pageNumber)
+      return parseSummaryPage(await readBoundedJson(response, maxPageResponseBytes, 'Anikoto summary response too large or invalid'), pageNumber)
     } catch {
       throw new FatalError(`Anikoto summary page ${pageNumber} was invalid`)
     }

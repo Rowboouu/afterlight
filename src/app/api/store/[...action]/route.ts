@@ -1,19 +1,20 @@
 import { NextRequest, NextResponse } from "next/server"
-import { addConfiguredSource, configuredSources, deleteHistory, getHistory, getLibrary, getProgress, getSettings, putLibrary, putProgress, putSettings, recordEpisodeStart, removeConfiguredSource } from "@/server/library/store"
-import { discoverEpisodes, providerHealth, resolveSources } from "@/server/providers"
+import { addConfiguredSource, configuredSources, defaultSettings, deleteHistory, getHistory, getLibrary, getLibraryFlags, getLibraryPage, getProgress, getRecentHistory, getSettings, putLibrary, putProgress, putSettings, recordEpisodeStart, removeConfiguredSource, validateProgressRevision } from "@/server/library/store"
+import { discoverEpisodeAvailability, discoverEpisodes, providerHealth, resolveSources } from "@/server/providers"
+import { streamWatchSources } from "@/server/providers/watch-response"
 import { anivexaProvider, resolveAnivexa } from "@/server/providers/anivexa"
 import { indexDirectory } from "@/server/providers/local"
 import { localRead, localWrite, sameOriginWrite } from "@/server/local-request"
 import { hostedMode } from "@/server/hosted/config"
-import { getHostedSession } from "@/server/hosted/auth"
+import { getHostedIdentity } from "@/server/hosted/auth"
 import { hostedLibrary, HostedStorageError } from "@/server/hosted/library"
 import { isAnimeId } from "@/lib/anime-id"
 import { isTheme } from "@/lib/theme"
-import { mostRecentPerAnime } from "@/lib/watch-history"
+import { libraryStatusOptions } from "@/lib/library-statuses"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
-const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } })
+const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } })
 const error = (status: number, code: string, message: string) => json({ code, error: message }, status)
 const forbidden = () => error(403, "LOCAL_ONLY", "Same-origin loopback request required.")
 const notFound = () => error(404, "NOT_FOUND", "Endpoint not found.")
@@ -25,10 +26,10 @@ type Context = { params: Promise<{ action: string[] }> }
 
 async function requestStore(request: Request, write = false) {
   if (!hostedMode()) return (write ? localWrite(request) : localRead(request))
-    ? { hosted: false as const, store: { getLibrary, getHistory, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory, recordEpisodeStart } }
+    ? { hosted: false as const, store: { getLibrary, getLibraryFlags, getLibraryPage, getHistory, getRecentHistory, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory, recordEpisodeStart } }
     : { response: forbidden() }
   if (write && !sameOriginWrite(request)) return { response: error(403, "ORIGIN_REQUIRED", "Same-origin request required.") }
-  const session = await getHostedSession()
+  const session = await getHostedIdentity()
   return session ? { hosted: true as const, store: hostedLibrary(session) }
     : { response: error(401, "AUTH_REQUIRED", "Sign in to continue.") }
 }
@@ -61,13 +62,26 @@ export async function GET(request: NextRequest, { params }: Context) {
   const key = (await params).action.join("/")
   const query = request.nextUrl.searchParams
   try {
-    if (key === "library") return json(await store.getLibrary())
+    if (key === "library") {
+      if (!query.has("tab") && !query.has("status") && !query.has("page") && !query.has("pageSize")) return json(await store.getLibrary())
+      const tab = query.get("tab") ?? "watchlist"
+      if (tab !== "watchlist" && tab !== "favorites" && tab !== "history") return invalid("A supported library tab is required.")
+      const rawStatus = query.get("status")
+      const status = libraryStatusOptions.find(option => option.value === rawStatus)?.value
+      if (rawStatus !== null && rawStatus !== "all" && (!status || tab !== "watchlist")) return invalid("A supported watchlist status is required.")
+      const page = query.has("page") ? positive(query.get("page")) : 1
+      if (!page || page > 1_000_000) return invalid("A valid library page is required.")
+      const pageSize = query.has("pageSize") ? positive(query.get("pageSize")) : undefined
+      if (query.has("pageSize") && (!pageSize || pageSize > 100)) return invalid("A library page size from 1 to 100 is required.")
+      return json(await store.getLibraryPage({ tab, status, page, pageSize }))
+    }
+    if (key === "library/flags") return json({ entries: await store.getLibraryFlags() })
     if (key === "history") {
       const limit = positive(query.get("limit"))
       if (query.has("limit") && (!limit || limit > 100)) return invalid("A history limit from 1 to 100 is required.")
       if (query.has("group")) {
         if (query.get("group") !== "anime") return invalid("A supported history group is required.")
-        return json({ history: mostRecentPerAnime(await store.getHistory(), limit) })
+        return json({ history: await store.getRecentHistory(limit) })
       }
       return json({ history: await store.getHistory(limit) })
     }
@@ -79,6 +93,20 @@ export async function GET(request: NextRequest, { params }: Context) {
       const episode = positive(query.get("episode"))
       if (id === undefined) return invalid("A valid anime ID is required.")
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")
+      if (query.get("stream") === "1") {
+        const read = async <T,>(operation: "preferences" | "progress", readValue: () => T | Promise<T>, fallback: T) => {
+          try { return await readValue() } catch {
+            console.warn("Playback storage lookup unavailable", { operation })
+            return fallback
+          }
+        }
+        const context = Promise.all([
+          read("preferences", store.getSettings, hosted ? { ...defaultSettings, provider: "remote" } : defaultSettings),
+          read("progress", () => store.getProgress(id, episode), null),
+        ])
+        return streamWatchSources(id, episode, context, anivexaProvider.match({ id }), request.signal)
+      }
+      if (query.has("stream") && query.get("stream") !== "0") return invalid("stream must be 0 or 1.")
       const includeEpisodes = query.get("includeEpisodes") !== "0"
       if (query.has("includeEpisodes") && !["0", "1"].includes(query.get("includeEpisodes") ?? "")) return invalid("includeEpisodes must be 0 or 1.")
       const deferValue = query.get("deferAnivexa")
@@ -104,7 +132,9 @@ export async function GET(request: NextRequest, { params }: Context) {
       const id = animeKey(query.get("animeId"))
       if (id === undefined) return invalid("A valid anime ID is required.")
       if (key === "sources" && query.has("provider") && query.get("provider") !== "anivexa") return invalid("A supported provider is required.")
-      if (key === "episodes") return json({ episodes: await discoverEpisodes(id) })
+      if (key === "episodes") {
+        return json(query.get("withStatus") === "1" ? await discoverEpisodeAvailability(id) : { episodes: await discoverEpisodes(id) })
+      }
       const episode = positive(query.get("episode"))
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")
       if (key === "progress") return json({ progress: await store.getProgress(id, episode) })
@@ -120,8 +150,10 @@ export async function GET(request: NextRequest, { params }: Context) {
       return json({ sources: await resolveSources({ id }, episode, (await store.getSettings()).provider) })
     }
     return notFound()
-  } catch {
-    return unavailable()
+  } catch (cause) {
+    if (cause instanceof HostedStorageError) return unavailable()
+    console.warn("Store read failed", { endpoint: key, errorType: cause instanceof Error ? cause.name : typeof cause })
+    return error(500, "REQUEST_FAILED", "This request could not be completed.")
   }
 }
 
@@ -141,7 +173,7 @@ export async function PUT(request: NextRequest, { params }: Context) {
       await store.recordEpisodeStart(body.anime, body.episode)
     }
     else {
-      await store.putProgress(body.anime, body.episode, body.position, body.duration)
+      await store.putProgress(body.anime, body.episode, body.position, body.duration, validateProgressRevision(body.revision))
     }
     return json({ ok: true })
   } catch (cause) {
@@ -198,7 +230,7 @@ export async function POST(request: NextRequest, { params }: Context) {
   if ((await params).action.join("/") !== "index") return notFound()
   try {
     const body = await readJson(request)
-    return json(indexDirectory(body.directory, body.animeId))
+    return json(await indexDirectory(body.directory, body.animeId))
   } catch (cause) {
     return invalid(cause instanceof Error && !("code" in cause) ? cause.message : "The local directory could not be indexed.")
   }

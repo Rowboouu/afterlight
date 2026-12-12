@@ -1,3 +1,5 @@
+import { readBoundedJson } from '../bounded-upstream'
+
 export type YoutubePlaylist = { id: string; title: string; channelId: string }
 
 export type YoutubeVideo = {
@@ -40,11 +42,7 @@ async function request(endpoint: 'playlists' | 'playlistItems' | 'videos', key: 
     redirect: 'error',
   })
   if (!response.ok) throw new Error('YouTube API request failed')
-  const declaredLength = Number(response.headers.get('content-length'))
-  if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) throw new Error('YouTube API response too large')
-  const body = await response.text()
-  if (body.length > maxResponseBytes) throw new Error('YouTube API response too large')
-  try { return JSON.parse(body) as unknown } catch { throw new Error('YouTube API response was invalid') }
+  return readBoundedJson(response, maxResponseBytes, 'YouTube API response too large or invalid')
 }
 
 function rows(value: unknown): Record<string, unknown>[] {

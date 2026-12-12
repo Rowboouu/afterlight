@@ -1,12 +1,14 @@
 import 'server-only'
 
 import type { AnikotoRankEntry, AnikotoRankings, RankingPeriod } from '@/lib/contracts'
+import { readBoundedJson } from '../bounded-upstream'
 
 const rankingsUrl = 'https://anikototvapi.vercel.app/api/top-ten'
 const cacheTtlMs = 5 * 60 * 1_000
 const maxStaleMs = 6 * 60 * 60 * 1_000
 const failureCooldownMs = 15 * 1_000
 const timeoutMs = 5_500
+const maxResponseBytes = 512_000
 const periods: readonly RankingPeriod[] = ['today', 'week', 'month']
 
 interface Snapshot {
@@ -87,7 +89,7 @@ async function fetchRankings(): Promise<AnikotoRankings> {
     cache: 'no-store',
   })
   if (!response.ok) throw new Error(`Anikoto rankings returned ${response.status}`)
-  return parseRankings(await response.json())
+  return parseRankings(await readBoundedJson(response, maxResponseBytes, 'Anikoto rankings response too large or invalid'))
 }
 
 export function getAnikotoRankings(): Promise<AnikotoRankings> {

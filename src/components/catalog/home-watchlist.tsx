@@ -1,11 +1,15 @@
-"use client"
-
+import { getLibraryPageForRequest } from "@/server/hosted/library"
 import type { Item } from "@/lib/contracts"
-import { Strip } from "./catalog"
-import { useLibraryEntries } from "./library-quick-actions"
+import { HomePersonalStrip } from "./home-personal-strip"
 
-export function HomeWatchlist({ initialItems }: { initialItems: Item[] }) {
-  const { entries } = useLibraryEntries()
-  const items = entries?.filter(entry => entry.status || entry.favorite).slice(0, 12).map(entry => entry.anime) ?? initialItems
-  return <Strip title="Your watchlist" items={items} href="/library" />
+export async function HomeWatchlist() {
+  let items: Item[] = []
+  let failed = false
+  try {
+    const result = await getLibraryPageForRequest({ tab: "watchlist", page: 1, pageSize: 12 })
+    items = result.items.map(entry => entry.anime)
+  } catch {
+    failed = true
+  }
+  return <HomePersonalStrip kind="watchlist" initialItems={items} initialError={failed} />
 }

@@ -1,16 +1,18 @@
 -- Run with Supabase's pgTAP harness (supabase test db).
 begin;
-select plan(29);
+create extension if not exists pgtap with schema extensions;
+set local search_path = public, extensions;
+select plan(30);
 
-select has_table('public', 'library_entries');
-select has_table('public', 'progress');
-select has_table('public', 'settings');
-select has_table('public', 'account_usernames');
-select has_table('public', 'anikoto_summary_snapshot');
-select has_table('public', 'anikoto_verified_counts');
-select has_table('public', 'anikoto_cache');
-select has_table('public', 'anikoto_request_slots');
-select has_table('public', 'anikoto_sync_control');
+select has_table('public'::name, 'library_entries'::name);
+select has_table('public'::name, 'progress'::name);
+select has_table('public'::name, 'settings'::name);
+select has_table('public'::name, 'account_usernames'::name);
+select has_table('public'::name, 'anikoto_summary_snapshot'::name);
+select has_table('public'::name, 'anikoto_verified_counts'::name);
+select has_table('public'::name, 'anikoto_cache'::name);
+select has_table('public'::name, 'anikoto_request_slots'::name);
+select has_table('public'::name, 'anikoto_sync_control'::name);
 
 select ok((select relrowsecurity from pg_class where oid = 'public.library_entries'::regclass), 'library RLS enabled');
 select ok((select relrowsecurity from pg_class where oid = 'public.progress'::regclass), 'progress RLS enabled');

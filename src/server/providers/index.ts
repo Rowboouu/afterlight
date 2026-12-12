@@ -1,6 +1,6 @@
-import type { AnimeDetail, EpisodeGrid, Item, Source } from '@/lib/contracts';
+import type { AnimeDetail, EpisodeGrid, Item, Source, SourceAvailability } from '@/lib/contracts';
 import type { VideoProvider } from './types';
-import { remoteProvider } from './remote.ts';
+import { configuredRemoteSources, remoteProvider } from './remote.ts';
 import { localProvider } from './local.ts';
 import { openProvider } from './open.ts';
 import { cachedOfficialEpisodes, officialProvider } from './official.ts';
@@ -26,9 +26,16 @@ export function providerHealth() {
 }
 
 export async function discoverEpisodes(animeId: number, options?: { waitForRefresh?: boolean; deferAnivexa?: boolean }) {
+  return (await discoverEpisodeAvailability(animeId, options)).episodes
+}
+
+export async function discoverEpisodeAvailability(animeId: number, options?: { waitForRefresh?: boolean; deferAnivexa?: boolean }) {
   const anime = { id: animeId }
-  const results = await Promise.allSettled(enabledProviders().filter(provider => !options?.deferAnivexa || provider !== anivexaProvider).map(async provider => provider.episodes(anime, options)))
-  return [...new Set(results.flatMap(result => result.status === "fulfilled" ? result.value : []))].sort((a, b) => a - b)
+  const results = await Promise.allSettled(enabledProviders().filter(provider => !options?.deferAnivexa || provider !== anivexaProvider)
+    .map(provider => trackProvider(provider, "episodes", () => provider.episodes(anime, options))))
+  const episodes = [...new Set(results.flatMap(result => result.status === "fulfilled" ? result.value : []))].sort((a, b) => a - b)
+  const status = episodes.length ? "ready" : results.some(result => result.status === "rejected") ? "unavailable" : "empty"
+  return { episodes, status }
 }
 
 export async function getEpisodeGrid(anime: Pick<AnimeDetail, "id" | "malId" | "airedEpisodeCount">): Promise<EpisodeGrid> {
@@ -92,11 +99,21 @@ export async function filterAvailableAiredEpisodes<T extends { anime: Pick<Item,
   })
 }
 
-export async function resolveSources(anime: Pick<Item, "id">, episode: number, preference = hostedMode() ? "remote" : getSettings().provider, options: { deferAnivexa?: boolean } = {}): Promise<Source[]> {
-  const matched = enabledProviders().filter(provider => provider.match(anime) && !(options.deferAnivexa && provider === anivexaProvider))
-    .sort((left, right) => Number(right.id === preference) - Number(left.id === preference))
-  const results = await Promise.allSettled(matched.map(provider => provider.resolve(anime, episode)))
-  const lists = results.flatMap(result => result.status === "fulfilled" && result.value.length ? [result.value] : [])
+async function trackProvider<T>(provider: VideoProvider, operation: "episodes" | "sources", run: () => T | Promise<T>): Promise<T> {
+  const start = performance.now()
+  let outcome: "ready" | "empty" | "unavailable" = "unavailable"
+  try {
+    const result = await run()
+    outcome = Array.isArray(result) && result.length === 0 ? "empty" : "ready"
+    return result
+  } finally {
+    if (outcome === "unavailable" || process.env.AFTERLIGHT_PROVIDER_TIMINGS === "1") {
+      console.info("Playback provider lookup", { provider: provider.id, operation, outcome, durationMs: Math.round(performance.now() - start) })
+    }
+  }
+}
+
+function mergeSources(lists: Source[][]): Source[] {
   const sources = new Map<string, Source>()
   for (let rank = 0; sources.size < maxSources && lists.some(list => rank < list.length); rank++) {
     for (const list of lists) {
@@ -106,4 +123,39 @@ export async function resolveSources(anime: Pick<Item, "id">, episode: number, p
     }
   }
   return [...sources.values()]
+}
+
+export function startSourceLookup(anime: Pick<Item, "id">, episode: number, preference: string, options: { deferAnivexa?: boolean } = {}) {
+  const providers = enabledProviders().filter(provider => !(options.deferAnivexa && provider === anivexaProvider))
+  const found = new Map<string, Source[]>()
+  const pending = new Set(providers.map(provider => provider.id))
+  const failed = new Set<string>()
+  const settled = Promise.all(providers.map(async provider => {
+    try {
+      const configured = provider === remoteProvider ? configuredRemoteSources(anime.id, episode) : []
+      if (configured.length) found.set(provider.id, configured)
+      const result = await trackProvider(provider, "sources", () => provider.match(anime) ? provider.resolve(anime, episode) : configured)
+      found.set(provider.id, result)
+    } catch {
+      failed.add(provider.id)
+    } finally {
+      pending.delete(provider.id)
+    }
+  }))
+  const snapshot = (preferred = preference) => {
+    const ordered = providers.toSorted((left, right) => Number(right.id === preferred) - Number(left.id === preferred))
+    const sources = mergeSources(ordered.flatMap(provider => {
+      const items = found.get(provider.id)
+      return items?.length ? [items] : []
+    }))
+    const status: SourceAvailability = pending.size ? "pending" : sources.length ? "ready" : failed.size ? "unavailable" : "empty"
+    return { sources, status }
+  }
+  return { settled, snapshot }
+}
+
+export async function resolveSources(anime: Pick<Item, "id">, episode: number, preference = hostedMode() ? "remote" : getSettings().provider, options: { deferAnivexa?: boolean } = {}): Promise<Source[]> {
+  const lookup = startSourceLookup(anime, episode, preference, options)
+  await lookup.settled
+  return lookup.snapshot().sources
 }

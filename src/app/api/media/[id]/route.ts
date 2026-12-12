@@ -1,6 +1,5 @@
-import { createReadStream, statSync } from "node:fs"
 import { Readable } from "node:stream"
-import { getMediaPath } from "@/server/providers/local"
+import { openMediaFile } from "@/server/providers/local"
 import { localRead } from "@/server/local-request"
 import { hostedMode } from "@/server/hosted/config"
 
@@ -19,17 +18,15 @@ function bounds(value: string, size: number) {
 
 async function serve(request: Request, { params }: { params: Promise<{ id: string }> }) {
   if (hostedMode() || !localRead(request)) return new Response("Forbidden", { status: 403 })
-  const media = getMediaPath((await params).id)
+  const media = await openMediaFile((await params).id)
   if (!media) return new Response("Not found", { status: 404 })
-  let size: number
-  try {
-    size = statSync(media.path).size
-  } catch {
-    return new Response("Not found", { status: 404 })
-  }
+  const { size, handle } = media
   const range = request.headers.get("range")
   const selection = range ? bounds(range, size) : { start: 0, end: size - 1 }
-  if (!selection) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } })
+  if (!selection) {
+    await handle.close()
+    return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${size}` } })
+  }
   const { start, end } = selection
   const mime: Record<string, string> = { ".webm": "video/webm", ".mkv": "video/x-matroska", ".mov": "video/quicktime" }
   const headers = new Headers({
@@ -40,7 +37,12 @@ async function serve(request: Request, { params }: { params: Promise<{ id: strin
     "X-Content-Type-Options": "nosniff",
   })
   if (range) headers.set("Content-Range", `bytes ${start}-${end}/${size}`)
-  const stream = request.method === "HEAD" || size === 0 ? null : Readable.toWeb(createReadStream(media.path, { start, end }))
+  if (request.method === "HEAD" || size === 0) {
+    await handle.close()
+    return new Response(null, { headers, status: range ? 206 : 200 })
+  }
+  const nodeStream = handle.createReadStream({ start, end, autoClose: true })
+  const stream = Readable.toWeb(nodeStream)
   return new Response(stream as ReadableStream<Uint8Array> | null, { headers, status: range ? 206 : 200 })
 }
 

@@ -35,7 +35,8 @@ export function CommunityEpisode({ url, title, autoplay, artwork, onStart }: {
       title={title}
       src={flixCloudUrl?.toString() ?? url}
       className="absolute inset-0 size-full border-0"
-      referrerPolicy="strict-origin-when-cross-origin"
+      referrerPolicy="no-referrer"
+      sandbox="allow-scripts allow-same-origin allow-presentation"
       allow={flixCloudUrl && autoplay ? 'fullscreen; picture-in-picture; autoplay' : 'fullscreen; picture-in-picture'}
       allowFullScreen
     />

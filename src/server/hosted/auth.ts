@@ -3,6 +3,7 @@ import { createServerClient, type CookieOptions } from "@supabase/ssr"
 import type { SupabaseClient, User } from "@supabase/supabase-js"
 import { cookies } from "next/headers"
 import { NextResponse, type NextRequest } from "next/server"
+import { cache } from "react"
 import { profileAvatarCookie } from "@/lib/profile"
 import { sessionCookieOptions, supabaseConfig } from "./config"
 import { readProfile } from "./profile"
@@ -31,11 +32,11 @@ export function setProfileAvatarCookie(response: NextResponse, user: User, origi
   else response.cookies.delete(profileAvatarCookie)
 }
 
-export async function getHostedSession(): Promise<{ client: SupabaseClient; userId: string; user: User } | null> {
+async function hostedRequestClient(): Promise<SupabaseClient | null> {
   const config = supabaseConfig()
   if (!config) return null
   const jar = await cookies()
-  const client = createServerClient(config.url, config.key, {
+  return createServerClient(config.url, config.key, {
     cookieOptions: sessionCookieOptions(),
     cookies: {
       getAll: () => jar.getAll(),
@@ -44,6 +45,18 @@ export async function getHostedSession(): Promise<{ client: SupabaseClient; user
       },
     },
   })
+}
+
+export const getHostedIdentity = cache(async () => {
+  const client = await hostedRequestClient()
+  if (!client) return null
+  const { data, error } = await client.auth.getClaims()
+  return !error && data?.claims.sub ? { client, userId: data.claims.sub } : null
+})
+
+export async function getHostedSession(): Promise<{ client: SupabaseClient; userId: string; user: User } | null> {
+  const client = await hostedRequestClient()
+  if (!client) return null
   const { data: { user }, error } = await client.auth.getUser()
   return !error && user ? { client, userId: user.id, user } : null
 }

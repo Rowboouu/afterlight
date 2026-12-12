@@ -1,13 +1,15 @@
 import "server-only"
-import type { Item, LibraryEntry, LibraryStatus, Progress, Settings } from "@/lib/contracts"
+import type { Item, LibraryEntry, LibraryFlags, LibraryStatus, Progress, Settings } from "@/lib/contracts"
 import { isTheme, type Theme } from "@/lib/theme"
 import * as local from "@/server/library/store"
-import { getHostedSession } from "./auth"
+import { getHostedIdentity } from "./auth"
 import { hostedMode } from "./config"
 
-type Session = NonNullable<Awaited<ReturnType<typeof getHostedSession>>>
+type Session = NonNullable<Awaited<ReturnType<typeof getHostedIdentity>>>
 type ProgressRow = { anime_json: Item; episode: number; position: number; duration: number; updated_at: number }
 type EntryRow = { anime_json: Item; status: LibraryStatus | null; favorite: boolean; updated_at: number }
+type RecentRow = ProgressRow
+type PageRequest = local.LibraryPageRequest
 const progressFields = "anime_json,episode,position,duration,updated_at"
 
 export class HostedStorageError extends Error {
@@ -40,6 +42,25 @@ export function hostedLibrary({ client, userId }: Session) {
       : checked(await query().limit(limit)) ?? []
     return rows.map(toProgress)
   }
+  async function getRecentHistory(limit = 12): Promise<Progress[]> {
+    const boundedLimit = Math.max(1, Math.min(100, Math.floor(limit)))
+    const rows = checked(await client.rpc("get_recent_history", { p_limit: boundedLimit })) as RecentRow[] | null
+    return (rows ?? []).map(toProgress)
+  }
+  async function getLibraryPage(request: PageRequest): Promise<local.LibraryPage> {
+    const pageSize = Math.max(1, Math.min(100, Math.floor(request.pageSize ?? 24)))
+    const page = Math.max(1, Math.floor(request.page))
+    const data = checked(await client.rpc("get_library_page", {
+      p_tab: request.tab, p_status: request.status ?? "all", p_page: page, p_page_size: pageSize,
+    })) as { items?: (EntryRow | ProgressRow)[]; total?: number } | null
+    const items = data?.items ?? []
+    return {
+      items: request.tab === "history" ? (items as ProgressRow[]).map(toProgress) : (items as EntryRow[]).map(row => ({
+        anime: row.anime_json, status: row.status ?? undefined, favorite: row.favorite, updatedAt: row.updated_at,
+      })),
+      total: data?.total ?? 0, page, pageSize,
+    }
+  }
   async function mergeSettings(update: (previous: Record<string, unknown>) => Record<string, unknown>) {
     for (let attempt = 0; attempt < 5; attempt++) {
       const row = checked(await client.from("settings").select("value_json").eq("user_id", userId).maybeSingle())
@@ -68,6 +89,19 @@ export function hostedLibrary({ client, userId }: Session) {
       }
     },
     getHistory,
+    getRecentHistory,
+    getLibraryPage,
+    async getLibraryFlags(): Promise<LibraryFlags[]> {
+      const rows = await fetchPages<{ anime_id: number; status: LibraryStatus | null; favorite: boolean }>((from, to) =>
+        client.from("library_entries").select("anime_id,status,favorite").eq("user_id", userId).order("anime_id").range(from, to))
+      return rows.map(row => ({ animeId: row.anime_id, status: row.status ?? undefined, favorite: row.favorite }))
+    },
+    async getSavedAnime(animeId: number): Promise<Item | undefined> {
+      const entry = checked(await client.from("library_entries").select("anime_json").eq("user_id", userId).eq("anime_id", animeId).maybeSingle())
+      const saved = entry ?? checked(await client.from("progress").select("anime_json").eq("user_id", userId).eq("anime_id", animeId)
+        .order("updated_at", { ascending: false }).order("episode").limit(1).maybeSingle())
+      return saved ? local.animeSnapshot(saved.anime_json) : undefined
+    },
     async putLibrary(item: Item, status?: LibraryStatus | null, favorite?: boolean) {
       const anime = local.animeSnapshot(item)
       local.validateLibraryChange(status, favorite)
@@ -81,12 +115,20 @@ export function hostedLibrary({ client, userId }: Session) {
         .eq("anime_id", animeId).eq("episode", episode).maybeSingle())
       return row ? toProgress(row) : null
     },
-    async putProgress(item: Item, episode: number, position: number, duration: number) {
+    async putProgress(item: Item, episode: number, position: number, duration: number, revision?: string) {
       const anime = local.animeSnapshot(item)
       local.validateProgress(episode, position, duration)
+      const updatedAt = Date.now()
+      if (revision) {
+        checked(await client.rpc("save_playback_progress", {
+          p_anime_id: anime.id, p_anime: anime, p_episode: episode, p_position: Math.min(position, duration),
+          p_duration: duration, p_updated_at: updatedAt, p_revision: revision,
+        }))
+        return
+      }
       checked(await client.from("progress").upsert({
         user_id: userId, anime_id: anime.id, anime_json: anime, episode,
-        position: Math.min(position, duration), duration, updated_at: Date.now(),
+        position: Math.min(position, duration), duration, updated_at: updatedAt,
       }, { onConflict: "user_id,anime_id,episode" }))
     },
     async recordEpisodeStart(item: Item, episode: number) {
@@ -114,7 +156,7 @@ export function hostedLibrary({ client, userId }: Session) {
     },
     async putSettings(input: Settings) {
       const saved = local.validateSettings({ ...input, directory: "" })
-      await mergeSettings(previous => ({ ...saved, ...(Object.hasOwn(previous, "theme") ? { theme: previous.theme } : {}) }))
+      await mergeSettings(previous => ({ ...saved, ...(isTheme(previous.theme) ? { theme: previous.theme } : {}) }))
       return saved
     },
     async getTheme(): Promise<Theme | null> {
@@ -130,8 +172,22 @@ export function hostedLibrary({ client, userId }: Session) {
   }
 }
 
-export async function getLibraryForRequest() {
-  if (!hostedMode()) return local.getLibrary()
-  const session = await getHostedSession()
-  return session ? hostedLibrary(session).getLibrary() : { entries: [], history: [] }
+export async function getSavedAnimeForRequest(animeId: number) {
+  if (!hostedMode()) return local.getSavedAnime(animeId)
+  const identity = await getHostedIdentity()
+  return identity ? hostedLibrary(identity).getSavedAnime(animeId) : undefined
+}
+
+export async function getRecentHistoryForRequest(limit = 12) {
+  if (!hostedMode()) return local.getRecentHistory(limit)
+  const identity = await getHostedIdentity()
+  return identity ? hostedLibrary(identity).getRecentHistory(limit) : []
+}
+
+export async function getLibraryPageForRequest(request: PageRequest): Promise<local.LibraryPage> {
+  if (!hostedMode()) return local.getLibraryPage(request)
+  const identity = await getHostedIdentity()
+  return identity ? hostedLibrary(identity).getLibraryPage(request) : {
+    items: [], total: 0, page: request.page, pageSize: request.pageSize ?? 24,
+  }
 }

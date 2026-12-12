@@ -3,11 +3,11 @@
 import { createPortal } from "react-dom"
 import { Heart, ListPlus } from "lucide-react"
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react"
-import type { Item, LibraryEntry, LibraryStatus } from "@/lib/contracts"
+import type { Item, LibraryFlags, LibraryStatus } from "@/lib/contracts"
 import { libraryStatusOptions } from "@/lib/library-statuses"
 
 const eventName = "afterlight:library-updated"
-let entries: LibraryEntry[] = []
+let entries: LibraryFlags[] = []
 let ready = false
 let pending: Promise<void> | undefined
 let loadError = false
@@ -20,9 +20,9 @@ const snapshot = () => revision
 function loadLibrary() {
   if (ready) return Promise.resolve()
   if (pending) return pending
-  pending = fetch("/api/store/library").then(async response => {
+  pending = fetch("/api/store/library/flags").then(async response => {
     if (!response.ok) throw new Error("Could not load your library.")
-    const data = await response.json() as { entries?: LibraryEntry[] }
+    const data = await response.json() as { entries?: LibraryFlags[] }
     entries = data.entries ?? []
     ready = true
     loadError = false
@@ -31,7 +31,7 @@ function loadLibrary() {
   return pending
 }
 
-export function useLibraryEntries() {
+function useLibraryEntries() {
   const version = useSyncExternalStore(subscribe, snapshot, () => 0)
   useEffect(() => { void loadLibrary().catch(() => {}) }, [])
   return { entries: version && ready ? entries : undefined, loading: !ready && !loadError, error: loadError }
@@ -43,14 +43,13 @@ async function updateLibrary(anime: Item, values: { status?: LibraryStatus | nul
     await loadLibrary()
     const response = await fetch("/api/store/library", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ anime, ...values }) })
     if (!response.ok) throw new Error("Could not update your library.")
-    const previous = entries.find(entry => entry.anime.id === anime.id)
-    const next: LibraryEntry = {
-      anime,
+    const previous = entries.find(entry => entry.animeId === anime.id)
+    const next: LibraryFlags = {
+      animeId: anime.id,
       status: values.status === undefined ? previous?.status : values.status ?? undefined,
       favorite: values.favorite === undefined ? previous?.favorite ?? false : values.favorite,
-      updatedAt: Date.now(),
     }
-    entries = entries.filter(entry => entry.anime.id !== anime.id)
+    entries = entries.filter(entry => entry.animeId !== anime.id)
     if (next.status || next.favorite) entries = [next, ...entries]
     emit()
     window.dispatchEvent(new Event(eventName))
@@ -66,7 +65,7 @@ export function LibraryQuickActions({ anime, className = "", showFavorite = fals
   const detailed = className.includes("catalog-library-tools__quick")
   const inline = className.includes("library-quick-actions--inline")
   const { entries, loading, error: loadFailed } = useLibraryEntries()
-  const entry = entries?.find(entry => entry.anime.id === anime.id)
+  const entry = entries?.find(entry => entry.animeId === anime.id)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")

@@ -44,6 +44,8 @@ before(async () => {
   `)
   await db.exec(await readFile(new URL("../supabase/migrations/202612090008_episode_preview_catalog.sql", import.meta.url), "utf8"))
   await db.exec(await readFile(new URL("../supabase/migrations/202612120001_on_demand_episode_previews.sql", import.meta.url), "utf8"))
+  await db.exec(await readFile(new URL("../supabase/migrations/202612120002_library_read_queries.sql", import.meta.url), "utf8"))
+  await db.exec(await readFile(new URL("../supabase/migrations/202612120003_validate_account_data.sql", import.meta.url), "utf8"))
   await db.exec("insert into public.account_usernames values ('00000000-0000-0000-0000-000000000007', 'already_set'), ('00000000-0000-0000-0000-000000000009', 'reserved_1')")
 })
 
@@ -136,9 +138,9 @@ test("legacy profile names backfill only when canonical, available, and unambigu
 test("each account can change only its own library, progress and settings", async () => {
   await asUser(alice, async () => {
     await db.exec(`
-      select public.update_library_entry(1, '{"title":"Alice"}', 'watching', true, null, 1);
-      select public.update_library_entry(1, '{"title":"Alice"}', null, false, true, 2);
-      insert into progress values ('${alice}', 1, 1, '{"title":"Alice"}', 24, 300, 2);
+      select public.update_library_entry(1, '{"id":1,"title":"Alice","genres":[]}', 'watching', true, null, 1);
+      select public.update_library_entry(1, '{"id":1,"title":"Alice","genres":[]}', null, false, true, 2);
+      insert into progress values ('${alice}', 1, 1, '{"id":1,"title":"Alice","genres":[]}', 24, 300, 2);
       insert into settings values ('${alice}', '{"theme":"light"}');
     `)
     assert.deepEqual((await db.query("select status, favorite from library_entries")).rows, [{ status: "watching", favorite: true }])
@@ -151,8 +153,8 @@ test("each account can change only its own library, progress and settings", asyn
     await assert.rejects(db.query("insert into settings values ($1, '{}')", [alice]), { code: "42501" })
     await assert.rejects(db.query("select * from anikoto_summary_snapshot"), { code: "42501" })
     await db.exec(`
-      select public.update_library_entry(1, '{"title":"Bob"}', 'planned', true, false, 3);
-      insert into progress values ('${bob}', 1, 1, '{"title":"Bob"}', 10, 300, 3);
+      select public.update_library_entry(1, '{"id":1,"title":"Bob","genres":[]}', 'planned', true, false, 3);
+      insert into progress values ('${bob}', 1, 1, '{"id":1,"title":"Bob","genres":[]}', 10, 300, 3);
       insert into settings values ('${bob}', '{"theme":"dark"}');
     `)
   })
@@ -166,6 +168,31 @@ test("each account can change only its own library, progress and settings", asyn
   await asUser(bob, async () => {
     assert.deepEqual((await db.query("select status from library_entries")).rows, [{ status: "planned" }])
     assert.deepEqual((await db.query("select position from progress")).rows, [{ position: 10 }])
+  })
+})
+
+test("hosted library queries scope and bound data and revisions preserve backward seeks", async () => {
+  const item = JSON.stringify({ id: 222, title: "Playback fixture", genres: [] })
+  await asUser(alice, async () => {
+    const save = (episode, position, sequence) => db.query(
+      "select public.save_playback_progress(222, $1, $2, $3, 300, $4, $5)",
+      [item, episode, position, sequence + 100, `1770000000000:${"a".repeat(32)}:${String(sequence).padStart(10, "0")}`],
+    )
+    await save(1, 70, 1)
+    await save(1, 20, 3)
+    await save(1, 95, 2)
+    await save(2, 25, 4)
+    await assert.rejects(db.query("update progress set duration = 1 where anime_id = 222"), { code: "23514" })
+    await assert.rejects(db.query("update progress set anime_json = '{}' where anime_id = 222"), { code: "23514" })
+    await assert.rejects(db.query("update settings set value_json = '{\"speed\":\"fast\"}'"), { code: "23514" })
+    const history = (await db.query("select * from public.get_recent_history(1)")).rows
+    assert.deepEqual(history.map(row => [row.anime_json.id, row.episode]), [[222, 2]])
+    const paged = (await db.query("select public.get_library_page('history', 'all', 2, 1) as page")).rows[0].page
+    assert.equal(paged.total, 3)
+    assert.deepEqual(paged.items.map(row => [row.episode, row.position]), [[1, 20]])
+  })
+  await asUser(bob, async () => {
+    assert.ok((await db.query("select * from public.get_recent_history(100)")).rows.every(row => row.anime_json.id !== 222))
   })
 })
 

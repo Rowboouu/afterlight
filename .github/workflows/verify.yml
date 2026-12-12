@@ -1,0 +1,38 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+      - run: pnpm.cmd install --frozen-lockfile
+      - run: pnpm.cmd run lint
+      - run: pnpm.cmd run typecheck
+      - run: pnpm.cmd run db:init
+      - run: pnpm.cmd run build
+      - run: pnpm.cmd test
+
+  database:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.5.0
+      - run: supabase init
+      - run: supabase db start
+      - run: supabase test db --local

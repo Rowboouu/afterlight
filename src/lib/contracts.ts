@@ -88,7 +88,9 @@ export interface CatalogSearchResult {
 
 export type LibraryStatus = "watching" | "completed" | "planned" | "on-hold" | "dropped"
 export interface LibraryEntry { anime: Item; status?: LibraryStatus; favorite: boolean; updatedAt: number }
+export interface LibraryFlags { animeId: number; status?: LibraryStatus; favorite: boolean }
 export interface Progress { anime: Item; episode: number; position: number; duration: number; updatedAt: number }
+export type SourceAvailability = "ready" | "pending" | "empty" | "unavailable"
 export interface Settings {
   quality: string
   speed: number

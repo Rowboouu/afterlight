@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto"
-import { lstatSync, realpathSync, readdirSync } from "node:fs"
-import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path"
+import { constants, lstatSync, realpathSync } from "node:fs"
+import { lstat, open, realpath, stat } from "node:fs/promises"
+import { Worker } from "node:worker_threads"
+import { extname, isAbsolute, relative, resolve, sep } from "node:path"
 import { sqlite } from "../library/db.ts"
-import { getSettings, putSettings } from "../library/store.ts"
+import { getSettings } from "../library/store.ts"
 import type { VideoProvider } from "./types"
 
 const allowed = new Set([".mp4", ".m4v", ".webm", ".mkv", ".mov"])
@@ -11,118 +12,108 @@ const inside = (root: string, target: string) => {
   const path = relative(root, target)
   return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)
 }
-
-function checkedPath(row: IndexedFile, root?: string) {
-  if (!root || !allowed.has(row.extension)) return null
-  try {
-    const path = realpathSync(row.path)
-    if (!inside(root, path) || !lstatSync(row.path).isFile() || extname(path).toLowerCase() !== row.extension) return null
-    return { path, extension: row.extension, label: row.label }
-  } catch {
-    return null
-  }
-}
-
 function libraryRoot() {
   try {
     const root = getSettings().directory
     return root && lstatSync(root).isDirectory() ? realpathSync(root) : undefined
+  } catch { return undefined }
+}
+
+async function checkedIndexedPath(row: IndexedFile, root: string) {
+  if (!allowed.has(row.extension) || !inside(root, row.path)) return undefined
+  try {
+    const path = await realpath(row.path)
+    return inside(root, path) && extname(path).toLowerCase() === row.extension && (await lstat(row.path)).isFile() ? path : undefined
+  } catch { return undefined }
+}
+
+/** Open once, then validate the opened object against the resolved path and root. */
+export async function openMediaFile(id: string) {
+  if (!/^[a-f0-9]{64}$/.test(id)) return null
+  const row = sqlite.prepare("SELECT * FROM indexed_files WHERE id = ?").get(id) as IndexedFile | undefined
+  const root = libraryRoot()
+  if (!row || !root || !allowed.has(row.extension)) return null
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  try {
+    const path = await checkedIndexedPath(row, root)
+    if (!path) return null
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+    handle = await open(/* turbopackIgnore: true */ path, flags)
+    const opened = await handle.stat({ bigint: true })
+    if (!opened.isFile() || opened.size > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Invalid media file")
+    const resolved = await checkedIndexedPath(row, root)
+    if (!resolved || resolved !== path) throw new Error("Outside library")
+    const current = await stat(/* turbopackIgnore: true */ resolved, { bigint: true })
+    // Compare stable file identity after resolving all symlinks/junctions. This
+    // catches replacement between open and validation; subsequent name swaps
+    // cannot redirect reads because the stream uses this already-open handle.
+    // Some Windows filesystems report ino=0, which is not a usable identity.
+    // Fail closed there instead of treating two unrelated paths as equivalent.
+    if (!current.isFile() || opened.ino === 0n || current.dev !== opened.dev || current.ino !== opened.ino) throw new Error("File changed")
+    return { handle, size: Number(opened.size), extension: row.extension }
   } catch {
-    return undefined
+    await handle?.close().catch(() => {})
+    return null
   }
 }
 
-function rowsFor(animeId: number) {
-  return sqlite.prepare("SELECT * FROM indexed_files WHERE anime_id = ? ORDER BY episode, label").all(animeId) as IndexedFile[]
-}
-
-export function getMediaPath(id: string) {
-  if (!/^[a-f0-9]{64}$/.test(id)) return null
-  const row = sqlite.prepare("SELECT * FROM indexed_files WHERE id = ?").get(id) as IndexedFile | undefined
-  return row ? checkedPath(row, libraryRoot()) : null
-}
-
 export const localProvider: VideoProvider = {
-  id: "local",
-  label: "Local library",
-  match: anime => rowsFor(anime.id).length > 0,
-  episodes(anime) {
+  id: "local", label: "Local library",
+  match: anime => Boolean(sqlite.prepare("SELECT 1 FROM indexed_files WHERE anime_id = ? LIMIT 1").get(anime.id)),
+  async episodes(anime) {
     const root = libraryRoot()
-    return rowsFor(anime.id).filter(row => checkedPath(row, root)).map(row => row.episode)
+    if (!root) return []
+    const rows = sqlite.prepare("SELECT * FROM indexed_files WHERE anime_id = ? ORDER BY episode").all(anime.id) as IndexedFile[]
+    const available = new Set<number>()
+    for (let offset = 0; offset < rows.length; offset += 16) {
+      await Promise.all(rows.slice(offset, offset + 16).map(async row => {
+        if (!available.has(row.episode) && await checkedIndexedPath(row, root)) available.add(row.episode)
+      }))
+    }
+    return [...available].sort((a, b) => a - b)
   },
   healthy: () => Boolean(libraryRoot()),
   async resolve(anime, episode) {
     const root = libraryRoot()
-    return rowsFor(anime.id).filter(row => row.episode === episode && checkedPath(row, root)).map(row => ({
-      id: row.id, provider: "local", label: row.label, type: row.extension === ".webm" ? "webm" : "mp4",
-      url: `/api/media/${row.id}`,
-    }))
+    if (!root) return []
+    const rows = sqlite.prepare("SELECT * FROM indexed_files WHERE anime_id = ? AND episode = ? ORDER BY label").all(anime.id, episode) as IndexedFile[]
+    const sources = []
+    for (const row of rows) {
+      if (await checkedIndexedPath(row, root)) {
+        sources.push({ id: row.id, provider: "local", label: row.label, type: row.extension === ".webm" ? "webm" as const : "mp4" as const, url: `/api/media/${row.id}` })
+        if (sources.length === 5) break
+      }
+    }
+    return sources
   },
 }
 
-function episodeFromName(name: string) {
-  const withoutExtension = basename(name, extname(name))
-  const explicit = /(?:^|[^a-z0-9])(?:s\d{1,2}[ ._-]*)?(?:episode|ep|e)[ ._#-]*(\d{1,5})(?=$|[^0-9])/i.exec(withoutExtension)
-  const release = /\s-\s(\d{1,4})(?:v\d+)?(?=$|[ ._[(-])/i.exec(withoutExtension)
-  return Number(explicit?.[1] ?? release?.[1]) || undefined
+type ScanResult = { files: number; matched: number; unmatched: string[] }
+let scanInProgress = false
+function scan(directory: string, animeId: number | undefined, dbPath: string): Promise<ScanResult> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL("./local-index-worker.mjs", import.meta.url), { workerData: { directory, animeId, dbPath } })
+    worker.once("message", (message: ScanResult | { error: string }) => {
+      if ("error" in message) reject(new Error(message.error)); else resolve(message)
+    })
+    worker.once("error", reject)
+    worker.once("exit", () => reject(new Error("The library scan failed.")))
+  })
 }
 
-function taggedId(path: string) {
-  const tag = [...path.matchAll(/\[anilist[ :_-]+(\d{1,9})\]/gi)].at(-1)
-  return Number(tag?.[1]) || undefined
-}
-
-export function indexDirectory(directory: string, animeId?: number) {
+export async function indexDirectory(directory: string, animeId?: number) {
   if (typeof directory !== "string" || !isAbsolute(directory) || directory.length > 1500) throw new Error("Enter an absolute library directory.")
   if (animeId !== undefined && (!Number.isSafeInteger(animeId) || animeId < 1)) throw new Error("Enter a positive anime ID.")
-  let root: string
+  const root = await realpath(directory).catch(() => { throw new Error("The library directory is unavailable.") })
+  if (!(await stat(root).then(result => result.isDirectory()).catch(() => false))) throw new Error("The library directory is unavailable.")
+  // Ensure DB setup has completed before handing the DB path to the worker.
+  getSettings()
+  const dbPath = resolve(/* turbopackIgnore: true */ process.env.ANIME_DB_PATH ?? resolve(process.cwd(), "data/anime.sqlite"))
+  if (scanInProgress) throw new Error("A library scan is already in progress.")
+  scanInProgress = true
   try {
-    if (!lstatSync(directory).isDirectory()) throw new Error()
-    root = realpathSync(directory)
-  } catch {
-    throw new Error("The library directory is unavailable.")
+    return await scan(root, animeId, dbPath)
+  } finally {
+    scanInProgress = false
   }
-
-  const files: IndexedFile[] = []
-  const unmatched: string[] = []
-  const pending = [root]
-  let scanned = 0
-  let unmatchedCount = 0
-  while (pending.length) {
-    const folder = pending.pop()!
-    for (const entry of readdirSync(folder, { withFileTypes: true })) {
-      if (++scanned > 60_000) throw new Error("Choose a smaller library directory.")
-      if (entry.isSymbolicLink()) continue
-      const path = resolve(folder, entry.name)
-      if (!inside(root, path)) continue
-      if (entry.isDirectory()) {
-        if (inside(root, realpathSync(path))) pending.push(path)
-        continue
-      }
-      const extension = extname(path).toLowerCase()
-      if (!entry.isFile() || !allowed.has(extension)) continue
-      const rel = relative(root, path)
-      const id = taggedId(`${basename(root)}${sep}${rel}`) ?? animeId
-      const episode = episodeFromName(entry.name)
-      if (!id || !episode) {
-        unmatchedCount++
-        if (unmatched.length < 200) unmatched.push(rel)
-        continue
-      }
-      const mediaId = createHash("sha256").update(`${id}\0${episode}\0${path}`).digest("hex")
-      files.push({ id: mediaId, anime_id: id, episode, path, extension, label: entry.name })
-    }
-  }
-  const insert = sqlite.prepare("INSERT INTO indexed_files(id, anime_id, episode, path, extension, label) VALUES (?, ?, ?, ?, ?, ?)")
-  sqlite.exec("BEGIN IMMEDIATE")
-  try {
-    sqlite.exec("DELETE FROM indexed_files")
-    for (const file of files) insert.run(file.id, file.anime_id, file.episode, file.path, file.extension, file.label)
-    putSettings({ ...getSettings(), directory: root })
-    sqlite.exec("COMMIT")
-  } catch (error) {
-    sqlite.exec("ROLLBACK")
-    throw error
-  }
-  return { files: files.length + unmatchedCount, matched: files.length, unmatched }
 }

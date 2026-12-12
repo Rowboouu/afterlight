@@ -7,6 +7,7 @@ export const libraryEntries = sqliteTable('library_entries', {
 export const progress = sqliteTable('progress', {
   animeId: integer('anime_id').notNull(), episode: integer('episode').notNull(), animeJson: text('anime_json').notNull(),
   position: real('position').notNull(), duration: real('duration').notNull(), updatedAt: integer('updated_at').notNull(),
+  revision: text('revision'),
 }, table => [primaryKey({ columns: [table.animeId, table.episode] })]);
 export const settings = sqliteTable('settings', { id: integer('id').primaryKey(), valueJson: text('value_json').notNull() });
 export const configuredSources = sqliteTable('configured_sources', {

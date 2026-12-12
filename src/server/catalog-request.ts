@@ -1,3 +1,5 @@
+import { readBoundedJson } from './bounded-upstream'
+
 class UpstreamError extends Error {
   constructor(readonly status: number, readonly retryAfter: number) {
     super(`Metadata service returned ${status}`)
@@ -7,6 +9,7 @@ class UpstreamError extends Error {
 const ANILIST = "https://graphql.anilist.co"
 const JIKAN = "https://api.jikan.moe"
 const THROTTLE = { [ANILIST]: 2100, [JIKAN]: 2100 }
+const maxResponseBytes = 2_000_000
 const nextRequest = new Map<string, number>()
 const blockedUntil = new Map<string, number>()
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -39,7 +42,7 @@ export async function request<T>(service: keyof typeof THROTTLE, path: string, b
         if (response.status === 429) blockedUntil.set(service, Date.now() + delay)
         throw new UpstreamError(response.status, delay)
       }
-      return await response.json() as T
+      return await readBoundedJson(response, maxResponseBytes, 'Metadata service response too large') as T
     } catch (error) {
       if (attempt >= 1 || (error instanceof UpstreamError && (error.status < 429 || (error.status < 500 && error.status !== 429) || error.retryAfter > 1500))) throw error
       await sleep(error instanceof UpstreamError ? error.retryAfter : 300)

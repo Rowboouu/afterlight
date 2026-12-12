@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getAnime } from '@/server/catalog';
-import { getLibraryForRequest } from '@/server/hosted/library';
+import { getSavedAnimeForRequest } from '@/server/hosted/library';
 import Playback from '@/components/playback/Playback';
 import type { AnimeDetail } from '@/lib/contracts';
 import { isAnimeId } from '@/lib/anime-id';
@@ -27,8 +27,7 @@ export default async function WatchPage({ params }: Props) {
   let anime: AnimeDetail | null = null;
   try { anime = await getAnime(animeId); } catch { /* A cached local record can still make local media playable. */ }
   if (!anime) try {
-    const library = await getLibraryForRequest();
-    const saved = [...library.entries, ...library.history].find((entry) => entry.anime.id === animeId)?.anime;
+    const saved = await getSavedAnimeForRequest(animeId);
     if (saved) anime = { ...saved, characters: [], related: [], recommendations: [] };
   } catch { /* Database initialization may not be available yet. */ }
   if (!anime) anime = { id: animeId, title: `Configured anime #${animeId}`, genres: [], characters: [], related: [], recommendations: [] };

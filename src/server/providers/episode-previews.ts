@@ -1,5 +1,6 @@
 import type { EpisodePreview } from "@/lib/contracts"
 import { cached, jikan } from "../catalog-request"
+import { readBoundedJson } from "../bounded-upstream"
 
 export class EpisodePreviewRateLimitError extends Error {
   readonly retryAfterMs: number
@@ -33,6 +34,7 @@ type AniZipResponse = {
 }
 
 const PREVIEW_TTL_SECONDS = 6 * 60 * 60
+const MAX_ANIZIP_RESPONSE_BYTES = 2_000_000
 
 export function safeJikanImage(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined
@@ -117,7 +119,7 @@ export function getAniZipEpisodePreviews(malId: number): Promise<Record<number, 
     if (response.status === 404) return {}
     if (response.status === 429) throw new EpisodePreviewRateLimitError(response.headers.get("retry-after"))
     if (!response.ok) throw new Error("AniZip episode images are unavailable.")
-    const data = (await response.json()) as AniZipResponse | null
+    const data = (await readBoundedJson(response, MAX_ANIZIP_RESPONSE_BYTES, "AniZip response too large or invalid")) as AniZipResponse | null
     if (data?.mappings?.mal_id !== malId || !data.episodes || typeof data.episodes !== "object" || Array.isArray(data.episodes)) {
       throw new Error("AniZip returned invalid episode metadata.")
     }
