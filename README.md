@@ -119,11 +119,15 @@ Home reads Sub and Dub counts from SQLite in local mode and from Supabase in hos
 
 Implement `VideoProvider` from `src/server/providers/types.ts` and register it in `src/server/providers/index.ts`. Providers identify matching anime, enumerate available episodes, resolve ordered sources, and report health. Return `Source` records from `src/lib/contracts.ts` with a stable ID, provider ID, label, URL, and media type. Quality, audio language, subtitles, and optional time segments use the same contract for every provider. Ranges are seconds from the start of the episode. Use an opaque same-origin URL for local media or an authorized browser-playable URL for remote media. Contain secrets in server-side configuration.
 
-The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local provider limits reads to indexed files within the currently configured root and rechecks real paths before serving ranges. The Commons provider resolves public-domain Japanese animation files through Wikimedia Commons. At most five selectable sources are returned for an episode. The local server binds to loopback.
+The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local provider limits reads to indexed files within the currently configured root and rechecks real paths before serving ranges. The Commons provider resolves public-domain Japanese animation files through Wikimedia Commons. The watch page loads up to five initial sources and can add up to five Anivexa sources as they arrive. The local server binds to loopback.
 
 #### Community wrappers
 
-Anivexa can supply extra episode sources for AniList titles alongside AniKoto. Set `AFTERLIGHT_ANIVEXA_ORIGIN` to your Anivexa HTTPS origin, such as `https://anivexa-clone.onrender.com`, and `AFTERLIGHT_ANIVEXA_MEDIA_HOSTS` to the comma-separated exact hostnames of the authorized media it serves. `AFTERLIGHT_ANIVEXA_PROVIDERS` defaults to `reanime` and also accepts `animegg`. Afterlight uses direct HLS, MP4, and WebM sources the browser can open without special request headers.
+Anivexa can supply extra episode sources for AniList titles alongside AniKoto. Set `AFTERLIGHT_ANIVEXA_ORIGIN` to your Anivexa HTTPS origin, such as `https://anivexa-clone.onrender.com`. In local mode you can also use a local Anivexa server at `http://127.0.0.1:4000`. Set `AFTERLIGHT_ANIVEXA_MEDIA_HOSTS` to the comma-separated exact hostnames of the authorized media it serves. `AFTERLIGHT_ANIVEXA_PROVIDERS` defaults to `reanime` and also accepts `animegg`.
+
+Afterlight uses direct HLS, MP4, and WebM sources the browser can open without special request headers. To enable ReAnime’s FlixCloud player for streams that need it, add `flixcloud.cc` to `AFTERLIGHT_ANIVEXA_MEDIA_HOSTS`. The embedded player can record a watch-history entry when launched from Afterlight. It does not provide a resume position.
+
+On the watch page, Afterlight loads AniKoto and the other initial sources first. Anivexa then gets a separate request with a 50-second timeout. Its sources appear in the picker as they arrive, and playback continues on the selected source.
 
 Afterlight supports optional, server-configured Consumet-compatible and HiAnime v2-compatible services for authorized media. Supply each wrapper’s HTTPS origin and a JSON manifest that maps Afterlight anime IDs and episode numbers to wrapper episode IDs. For Consumet, also set the catalog used in `/anime/<catalog>/watch/<episode-id>`. HiAnime uses the wrapper’s default server and audio category.
 
@@ -146,8 +150,8 @@ AFTERLIGHT_STREAM_HOSTS=media.example
 - `GET /api/availability?ids=1:1,97940:9253` for up to six AniList:MyAnimeList ID pairs (bare AniList IDs are also accepted)
 - `GET` and `PUT /api/store/library`, `GET` and `DELETE /api/store/history`
 - `GET /api/store/progress?animeId=…&episode=…`, `PUT /api/store/progress`
-- `GET /api/store/watch?animeId=…&episode=…` for the watch page payload. Use `includeEpisodes=0` when the episode list is already loaded.
-- `GET /api/store/episodes?animeId=…`, `GET /api/store/sources?animeId=…&episode=…`
+- `GET /api/store/watch?animeId=…&episode=…` for the watch page payload. Use `includeEpisodes=0` when the episode list is already loaded. With `deferAnivexa=1`, `anivexaPending` indicates whether Anivexa is available for a separate lookup.
+- `GET /api/store/episodes?animeId=…`, `GET /api/store/sources?animeId=…&episode=…`. Add `provider=anivexa` to the sources request for the deferred sources and episode list.
 - `GET` and `PUT /api/store/settings`, `GET /api/store/providers`
 - In local mode, use `PUT` and `DELETE /api/store/providers` for custom sources, `POST /api/store/index` to scan files, and `GET /api/media/{opaqueId}` to play them.
 - In hosted mode, `GET /api/profile` returns the avatar and account email. Use `PUT /api/profile` with a body such as `{ "avatarId": "hitagi" }` to change the avatar, or set `avatarId` to `null` to restore the default.

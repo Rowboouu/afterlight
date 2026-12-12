@@ -13,7 +13,6 @@ export async function POST(request: NextRequest) {
   if (!config) return NextResponse.redirect(new URL("/sign-in?error=configuration", origin), 303)
   const { client, response } = redirectWithAuth(request, target, config)
   await client.auth.signOut({ scope: "local" })
-  response.cookies.delete("theme")
   response.cookies.delete(profileAvatarCookie)
   return response
 }

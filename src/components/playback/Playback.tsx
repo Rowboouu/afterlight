@@ -6,10 +6,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, Captions, ChevronLeft, ChevronRight, Maximize2, Mic, Minimize2, PictureInPicture2 } from 'lucide-react';
+import { ArrowLeft, Captions, ChevronLeft, ChevronRight, LoaderCircle, Maximize2, Mic, Minimize2, PictureInPicture2, X } from 'lucide-react';
 import type { AnimeDetail, Item, Source, Settings } from '@/lib/contracts';
 import { notifyWatchHistoryChanged } from '@/lib/watch-history';
-import { loadWatch, preloadWatch } from '@/lib/watch-episodes';
+import { loadDeferredAnivexa, loadWatch, preloadWatch } from '@/lib/watch-episodes';
 import { youtubeVideoId } from '@/lib/youtube';
 import YouTubeEpisode from './YouTubeEpisode';
 import { CommunityEpisode } from './CommunityEpisode';
@@ -21,6 +21,7 @@ import './playback.css';
 
 type SaveState = 'idle' | 'saved' | 'saving' | 'error';
 type ProgressUpdate = { position: number; duration: number } | { started: true };
+type AnivexaLookup = 'idle' | 'loading' | 'unavailable';
 
 export default function Playback({ anime, episode, episodes }: { anime: AnimeDetail; episode: number; episodes: number[] }) {
   const router = useRouter();
@@ -34,7 +35,14 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
   const metadataRef = useRef<() => void>(() => {});
   const playbackPositionRef = useRef<number | null>(null);
   const [sources, setSources] = useState<Source[]>([]);
+  const sourcesRef = useRef<Source[]>([]);
+  const [deferredEpisodes, setDeferredEpisodes] = useState<number[]>([]);
+  const availableEpisodes = useMemo(() => [...new Set([...episodes, ...deferredEpisodes])].sort((a, b) => a - b), [episodes, deferredEpisodes]);
+  const [anivexaLookup, setAnivexaLookup] = useState<AnivexaLookup>('idle');
+  const anivexaPending = anivexaLookup === 'loading';
+  const anivexaPendingRef = useRef(false);
   const [selected, setSelected] = useState(0);
+  const selectedRef = useRef(0);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -49,16 +57,33 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
   const [audioTrack, setAudioTrack] = useState(-1);
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const failedSources = useRef<Set<string>>(new Set());
+  const source = sources[selected];
+  const selectSourceIndex = useCallback((index: number) => {
+    selectedRef.current = index;
+    setSelected(index);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     async function loadEpisode() {
       if (signal.aborted) return;
+      setError('');
+      setSources([]);
+      sourcesRef.current = [];
+      selectSourceIndex(0);
+      failedSources.current.clear();
+      setDeferredEpisodes([]);
+      anivexaPendingRef.current = false;
+      setAnivexaLookup('idle');
+      setLoading(true);
       try {
         const data = await loadWatch(anime.id, episode, signal, episodes);
         if (signal.aborted) return;
         setSources(data.sources);
+        sourcesRef.current = data.sources;
+        anivexaPendingRef.current = Boolean(data.anivexaPending);
+        setAnivexaLookup(data.anivexaPending ? 'loading' : 'idle');
         setSettings(data.settings);
         setPlaybackSpeed(data.settings.speed);
         if (data.settings.subtitle !== 'off') setCaption(data.settings.subtitle);
@@ -67,7 +92,7 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
           setResume(progress.position);
           playbackPositionRef.current = progress.position;
         }
-        if (!data.sources.length) setError('This episode is currently unavailable.');
+        if (!data.sources.length && !data.anivexaPending) setError('This episode is currently unavailable.');
       } catch {
         if (!signal.aborted) setError('Could not load episode sources. Check your connection and try again.');
       } finally {
@@ -77,9 +102,51 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
     // A mount discarded before the next microtask does not start an upstream lookup.
     queueMicrotask(() => void loadEpisode());
     return () => controller.abort();
-  }, [anime.id, episode, episodes]);
+  }, [anime.id, episode, episodes, selectSourceIndex]);
 
-  const source = sources[selected];
+  useEffect(() => {
+    if (!anivexaPending) return;
+    const controller = new AbortController();
+    let outcome: AnivexaLookup = 'unavailable';
+    const setUnavailableIfNoViableSource = () => {
+      if (!sourcesRef.current.some(item => !failedSources.current.has(item.id))) {
+        setError('Playback is unavailable from the configured sources.');
+      }
+    };
+    void loadDeferredAnivexa(anime.id, episode, controller.signal).then(data => {
+      if (controller.signal.aborted) return;
+      if (data.sources.length) outcome = 'idle';
+      const seen = new Set(sourcesRef.current.map(item => item.url));
+      const additions = data.sources.filter(item => !seen.has(item.url));
+      if (additions.length) {
+        const selectedSource = sourcesRef.current[selectedRef.current];
+        const merged = [...sourcesRef.current, ...additions];
+        sourcesRef.current = merged;
+        setSources(merged);
+        const viableIndex = merged.findIndex(item => !failedSources.current.has(item.id));
+        if (viableIndex >= 0 && (!selectedSource || failedSources.current.has(selectedSource.id))) {
+          selectSourceIndex(viableIndex);
+          setResume(playbackPositionRef.current);
+          setQualityLevels([]);
+          setQualityLevel(-1);
+          setAudioTracks([]);
+          setAudioTrack(-1);
+          setError('');
+        }
+      }
+      setUnavailableIfNoViableSource();
+      if (data.episodes.length) setDeferredEpisodes(current => [...new Set([...current, ...data.episodes])].sort((a, b) => a - b));
+    }).catch(() => {
+      if (!controller.signal.aborted) setUnavailableIfNoViableSource();
+    }).finally(() => {
+      if (!controller.signal.aborted) {
+        anivexaPendingRef.current = false;
+        setAnivexaLookup(outcome);
+      }
+    });
+    return () => controller.abort();
+  }, [anime.id, episode, anivexaPending, selectSourceIndex]);
+
   const artwork = anime.banner || anime.cover;
   const videoId = source?.type === 'youtube' ? youtubeVideoId(source.url) : undefined;
   const animeSnapshot = useMemo<Item>(() => ({
@@ -108,20 +175,21 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
     if (video) void saveAt(video.currentTime, video.duration);
   }, [saveAt]);
   const failSource = useCallback(() => {
-    if (!source) return;
-    failedSources.current.add(source.id);
-    const alternate = sources.findIndex(candidate => !failedSources.current.has(candidate.id));
+    const failed = source;
+    if (!failed) return;
+    failedSources.current.add(failed.id);
+    const alternate = sourcesRef.current.findIndex(candidate => !failedSources.current.has(candidate.id));
     if (alternate >= 0) {
       setResume(playbackPositionRef.current);
-      setSelected(alternate);
+      selectSourceIndex(alternate);
       setQualityLevels([]);
       setQualityLevel(-1);
       setAudioTracks([]);
       setAudioTrack(-1);
     } else {
-      setError('Playback is unavailable from the configured sources.');
+      if (!anivexaPendingRef.current) setError('Playback is unavailable from the configured sources.');
     }
-  }, [source, sources]);
+  }, [source, selectSourceIndex]);
 
   useEffect(() => {
     const host = playerHostRef.current;
@@ -225,8 +293,8 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
     preloadWatch(anime.id, num, episodes);
     router.push(`/watch/${anime.id}/${num}`);
   };
-  const previous = episodes.filter((n) => n < episode).at(-1) ?? null;
-  const next = episodes.find((n) => n > episode) ?? null;
+  const previous = availableEpisodes.filter((n) => n < episode).at(-1) ?? null;
+  const next = availableEpisodes.find((n) => n > episode) ?? null;
   const togglePiP = async () => {
     const video = videoRef.current;
     if (!video || !document.pictureInPictureEnabled) return;
@@ -278,7 +346,7 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
 
   function selectSource(index: number) {
     if (index === selected) return;
-    setSelected(index);
+    selectSourceIndex(index);
     setResume(playbackPositionRef.current);
     setError('');
     failedSources.current.clear();
@@ -302,6 +370,7 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
                 : community ? <CommunityEpisode key={source.id} url={source.url} title={playerTitle} autoplay={settings?.autoplay ?? false} artwork={artwork} onStart={saveLaunch} /> : <div ref={playerHostRef} className="artplayer-mount" />}
               {loading && artwork && <Image src={artwork} alt="" fill sizes="(max-width: 760px) 100vw, 70vw" className="object-cover" />}
               {loading && <div className="video-message video-message--loading" role="status">Loading episode…</div>}
+              {!loading && anivexaPending && !sources.length && <div className="video-message video-message--loading" role="status">Checking for episode sources…</div>}
               {error && <div className="video-message" role="status"><p>{error}</p>{videoId ? <a href={source.url} target="_blank" rel="noreferrer">Open the episode on YouTube</a> : <Link href="/settings#sources">Manage sources</Link>}</div>}
               {optionalSkip && <button className="skip-chip" type="button" onClick={() => { if (videoRef.current) videoRef.current.currentTime = optionalSkip.end; setShowSkip(null); }}>Skip {showSkip}</button>}
             </div>
@@ -319,7 +388,7 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
               </div>
             </div>
           </div>
-          {sources.length > 0 && <section className="watch-sources" aria-label="Playback sources">
+          {(sources.length > 0 || anivexaLookup !== 'idle') && <section className="watch-sources" aria-label="Playback sources">
             <div className="watch-source-note">
               <p>You&rsquo;re watching <strong>Episode {episode}</strong>.</p>
               {sources.length > 1 && <p>If the current source doesn&rsquo;t work, try another one.</p>}
@@ -341,6 +410,12 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
                   </div>
                 </div>
               ))}
+              {anivexaLookup !== 'idle' && <div className="watch-source-status" role="status">
+                <button type="button" disabled>
+                  {anivexaPending ? <LoaderCircle className="motion-safe:animate-spin" size={14} aria-hidden="true" /> : <X size={14} aria-hidden="true" />}
+                  Anivexa <span>· {anivexaPending ? 'Loading…' : 'Unavailable'}</span>
+                </button>
+              </div>}
               {nativePlayer && <div className="playback-controls">
                 <label>Speed<select value={playbackSpeed} onChange={event => { const speed = Number(event.target.value); setPlaybackSpeed(speed); if (videoRef.current) videoRef.current.playbackRate = speed; }}>{[0.75, 1, 1.25, 1.5, 2].map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>
                 {audioTracks.length > 0 && <label>Audio<select value={audioTrack} onChange={event => { const track = Number(event.target.value); setAudioTrack(track); if (hlsRef.current) hlsRef.current.audioTrack = track; }}><option value={-1}>Default</option>{audioTracks.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}
@@ -349,7 +424,7 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
               </div>}
               {videoId && <a className="watch-back underline underline-offset-4" href={source.url} target="_blank" rel="noreferrer">Watch on YouTube</a>}
               {community && <div className="flex items-center gap-3">
-                <p className="watch-save">Resume timing is unavailable for MegaPlay.</p>
+                <p className="watch-save pl-3">Resume timing is unavailable for MegaPlay.</p>
                 {(settings?.autoplay || saveState === 'error') && saveState !== 'saved' && (
                   <button type="button" className="watch-save underline underline-offset-4" disabled={saveState === 'saving'} onClick={saveLaunch}>
                     {saveState === 'error' ? 'Retry adding to watch history' : 'Add to watch history'}
@@ -360,7 +435,7 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
           </section>}
           <PublisherLinks links={anime.publisherLinks} />
         </section>
-        <WatchEpisodes episodes={episodes} episode={episode} loading={false} onSelect={number => { if (number !== episode) goEpisode(number); }} />
+        <WatchEpisodes episodes={availableEpisodes} episode={episode} loading={false} onSelect={number => { if (number !== episode) goEpisode(number); }} />
         <WatchAnimeInfo anime={anime} />
         <WatchSidebar anime={anime} />
       </div>

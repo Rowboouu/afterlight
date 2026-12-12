@@ -1,5 +1,6 @@
 import "server-only"
 import type { Item, LibraryEntry, LibraryStatus, Progress, Settings } from "@/lib/contracts"
+import { isTheme, type Theme } from "@/lib/theme"
 import * as local from "@/server/library/store"
 import { getHostedSession } from "./auth"
 import { hostedMode } from "./config"
@@ -38,6 +39,21 @@ export function hostedLibrary({ client, userId }: Session) {
     const rows = limit === undefined ? await fetchPages<ProgressRow>((from, to) => query().range(from, to))
       : checked(await query().limit(limit)) ?? []
     return rows.map(toProgress)
+  }
+  async function mergeSettings(update: (previous: Record<string, unknown>) => Record<string, unknown>) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const row = checked(await client.from("settings").select("value_json").eq("user_id", userId).maybeSingle())
+      const previous = { ...row?.value_json }
+      const next = update(previous)
+      if (!row) {
+        checked(await client.from("settings").upsert({ user_id: userId, value_json: next }, { onConflict: "user_id", ignoreDuplicates: true }))
+        continue
+      }
+      const result = checked(await client.from("settings").update({ value_json: next })
+        .eq("user_id", userId).eq("value_json", JSON.stringify(previous)).select("user_id"))
+      if (result?.length) return next
+    }
+    throw new HostedStorageError()
   }
   return {
     async getLibrary(): Promise<{ entries: LibraryEntry[]; history: Progress[] }> {
@@ -92,12 +108,24 @@ export function hostedLibrary({ client, userId }: Session) {
     },
     async getSettings(): Promise<Settings> {
       const row = checked(await client.from("settings").select("value_json").eq("user_id", userId).maybeSingle())
-      return { ...local.defaultSettings, provider: "remote", ...row?.value_json, directory: "" }
+      const saved = { ...row?.value_json }
+      delete saved.theme
+      return { ...local.defaultSettings, provider: "remote", ...saved, directory: "" }
     },
     async putSettings(input: Settings) {
       const saved = local.validateSettings({ ...input, directory: "" })
-      checked(await client.from("settings").upsert({ user_id: userId, value_json: saved }))
+      await mergeSettings(previous => ({ ...saved, ...(Object.hasOwn(previous, "theme") ? { theme: previous.theme } : {}) }))
       return saved
+    },
+    async getTheme(): Promise<Theme | null> {
+      const row = checked(await client.from("settings").select("value_json").eq("user_id", userId).maybeSingle())
+      const theme = row?.value_json?.theme
+      return isTheme(theme) ? theme : null
+    },
+    async putTheme(theme: Theme): Promise<Theme> {
+      if (!isTheme(theme)) throw new Error("Invalid theme.")
+      await mergeSettings(previous => ({ ...previous, theme }))
+      return theme
     },
   }
 }

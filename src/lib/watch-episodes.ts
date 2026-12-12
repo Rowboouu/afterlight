@@ -1,7 +1,17 @@
 import type { Progress, Settings, Source } from "./contracts"
 
-type WatchPayload = { sources: Source[]; episodes?: number[]; settings: Settings; progress: Progress | null }
+type WatchPayload = { sources: Source[]; episodes?: number[]; settings: Settings; progress: Progress | null; anivexaPending?: boolean }
 type WatchData = WatchPayload & { episodes: number[] }
+
+export type DeferredWatchData = { sources: Source[]; episodes: number[] }
+
+export async function loadDeferredAnivexa(animeId: number, episode: number, signal: AbortSignal): Promise<DeferredWatchData> {
+  const query = new URLSearchParams({ animeId: String(animeId), episode: String(episode), provider: "anivexa" })
+  const response = await fetch(`/api/store/sources?${query}`, { signal })
+  if (!response.ok) throw new Error("Could not load deferred sources")
+  const data = await response.json() as { sources?: Source[]; episodes?: number[] }
+  return { sources: data.sources ?? [], episodes: data.episodes ?? [] }
+}
 
 const lists = new Map<number, { episodes: number[]; expiresAt: number }>()
 const listLifetime = 5 * 60_000
@@ -28,6 +38,7 @@ async function fetchWatch(animeId: number, episode: number, signal: AbortSignal,
   const cached = readWatchEpisodes(animeId)
   const known = episodes ?? (cached?.includes(episode) ? cached : undefined)
   const query = new URLSearchParams({ animeId: String(animeId), episode: String(episode) })
+  query.set("deferAnivexa", "1")
   if (known) query.set("includeEpisodes", "0")
   const response = await fetch(`/api/store/watch?${query}`, { signal })
   if (!response.ok) throw new Error("Could not load episode")

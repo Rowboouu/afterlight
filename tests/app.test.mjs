@@ -14,6 +14,7 @@ let app
 let base
 let scratch
 let upstreamLog
+let scheduleLog
 let fixture
 let testEnv
 let output = ""
@@ -30,13 +31,17 @@ async function portForTest() {
 before(async () => {
   scratch = await mkdtemp(join(tmpdir(), "afterlight-test-"))
   upstreamLog = join(scratch, "upstream.log")
+  scheduleLog = join(scratch, "schedule.log")
   await writeFile(upstreamLog, "", "utf8")
+  await writeFile(scheduleLog, "", "utf8")
   const env = {
     ...process.env,
     AFTERLIGHT_MODE: "local",
+    AFTERLIGHT_ANIVEXA_ORIGIN: "",
     VERCEL: "0",
     ANIME_DB_PATH: join(scratch, "test.sqlite"),
     AFTERLIGHT_TEST_UPSTREAM_LOG: upstreamLog,
+    AFTERLIGHT_TEST_SCHEDULE_LOG: scheduleLog,
     NEXT_TELEMETRY_DISABLED: "1",
   }
   testEnv = env
@@ -74,7 +79,7 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.startsWith("https://anikotoapi.site/recent-anime?")) {
     const page = Number(new URL(url).searchParams.get("page"))
-    appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "summary:" + page + "\\n")
+      appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "summary:" + page + "\\n")
     const data = page === 1 ? [
       { id: 1000, mal_id: "1", is_sub: 1, is_dub: process.env.AFTERLIGHT_TEST_CHANGED_SUMMARY === "1" ? 3 : 0 },
       { id: 1001, mal_id: 2, is_sub: 0, is_dub: 0 },
@@ -101,6 +106,7 @@ globalThis.fetch = async (input, init) => {
         episode, airingAt, media: { ...media, id, idMal: 1, title: { english: name }, type: "ANIME", isAdult: false, ...extra },
       })
       const page = body.variables.page
+      appendFileSync(process.env.AFTERLIGHT_TEST_SCHEDULE_LOG, JSON.stringify({ page, from, to }) + "\\n")
       const matches = Array.from({ length: 25 }, (_, index) =>
         scheduled(710 + index, "Available Fixture " + (index + 1), 1, to - 1200 - index))
       const schedules = page === 1 ? [
@@ -115,9 +121,9 @@ globalThis.fetch = async (input, init) => {
         scheduled(708, "Sparse Fixture Series", 1, to - 620, { idMal: 708 }),
         scheduled(708, "Sparse Fixture Series", 8, to - 640, { idMal: 708 }),
         ...matches.slice(0, 6),
-      ] : [...matches.slice(6)]
+      ] : matches.slice(6 + (page - 2) * 7, 6 + (page - 1) * 7)
       return Response.json({ data: { Page: { airingSchedules: schedules, pageInfo: {
-        hasNextPage: page === 1,
+        hasNextPage: page < 4,
         // AniList's totals can be stale; the API must derive Discover pagination from hasNextPage.
         lastPage: 1,
         total: 1,
@@ -382,19 +388,20 @@ test("concurrent Home reads share one ranking request without fetching episode l
   assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
 })
 
-test("Home lists only available newly aired episodes across AniList pages", async () => {
+test("Home lists only available newly aired episodes from AniList page one", async () => {
   const response = await req("/")
   assert.equal(response.status, 200)
   const html = (await response.text()).replaceAll("<!-- -->", "")
   assert.ok(html.includes("Newly aired episodes") && html.includes("Fallback Fixture Series"))
   assert.doesNotMatch(html, /\/watch\/701\/2/, "The older available episode should be used when the newest episode is unavailable")
-  assert.match(html, /href="\/watch\/719\/1"/, "The second AniList page should contribute matches")
-  assert.doesNotMatch(html, /\/watch\/720\/1/, "Home should limit the strip to 12 results")
+  assert.doesNotMatch(html, /\/watch\/(?:719|720)\/1/, "Home should not include page-two-only schedules")
   assert.match(html, /href="\/discover\?airing=week"[^>]*>View all</)
   assert.match(html, /href="\/watch\/701\/1"/)
   assert.match(html, /href="\/watch\/708\/8"/)
   assert.doesNotMatch(html, /\/watch\/708\/1/)
   assert.doesNotMatch(html, /Unavailable Fixture Series|Above Count Fixture Series|Future Fixture Series|Adult Fixture Series|Manga Fixture Series|Old Fixture Series/)
+  const calls = (await readFile(scheduleLog, "utf8")).trim().split(/\r?\n/).map(line => JSON.parse(line))
+  assert.deepEqual(calls.map(({ page }) => page), [1], "Home must only fetch schedule page one")
 })
 
 test("Discover applies the weekly airing filter alongside search and paginates playable results", async () => {
@@ -416,6 +423,9 @@ test("Discover applies the weekly airing filter alongside search and paginates p
   assert.deepEqual(remaining.items.map(item => item.id), [732, 733, 734])
   assert.equal(remaining.hasNext, false)
   assert.equal(remaining.lastPage, 2)
+  const calls = (await readFile(scheduleLog, "utf8")).trim().split(/\r?\n/).map(line => JSON.parse(line))
+  const [{ from, to }] = calls
+  assert.deepEqual(calls, [1, 2, 3, 4].map(page => ({ page, from, to })), "Discover must reuse page one and its time window")
 
   const filtered = await req("/api/catalog/search?airing=week&q=fixture%2013&genre=Action")
   assert.equal(filtered.status, 200)
@@ -638,6 +648,31 @@ test("authorized source settings validate and round-trip", async () => {
   const updated = await (await req("/api/store/providers")).json()
   assert.equal(updated.sources.find(entry => entry.id === item.id)?.label, "Updated")
   assert.equal((await mutate(`providers?id=${encodeURIComponent(item.id)}`, "DELETE")).status, 200)
+})
+
+test("local playback settings ignore legacy browser themes", async () => {
+  const initial = await (await req("/api/store/settings")).json()
+  assert.equal(Object.hasOwn(initial, "theme"), false)
+  const updated = { ...initial, autoplay: !initial.autoplay }
+  const db = new DatabaseSync(testEnv.ANIME_DB_PATH)
+
+  try {
+    db.prepare("INSERT INTO settings (id, value_json) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET value_json = excluded.value_json")
+      .run(JSON.stringify({ ...initial, theme: "light" }))
+    assert.deepEqual(await (await req("/api/store/settings")).json(), initial)
+    assert.equal((await req("/api/store/theme")).status, 404)
+    assert.equal((await mutate("theme", "PATCH", { theme: "dark" })).status, 404)
+
+    const response = await mutate("settings", "PUT", { ...updated, theme: "system" })
+    assert.equal(response.status, 200, await response.clone().text())
+    assert.deepEqual(await response.json(), updated)
+    const row = db.prepare("SELECT value_json FROM settings WHERE id = 1").get()
+    assert.deepEqual(JSON.parse(row.value_json), updated)
+  } finally {
+    db.close()
+    const restored = await mutate("settings", "PUT", initial)
+    assert.equal(restored.status, 200, await restored.clone().text())
+  }
 })
 
 test("authorized YouTube sources require YouTube and retain a canonical watch URL", async () => {

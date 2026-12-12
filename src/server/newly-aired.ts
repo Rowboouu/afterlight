@@ -3,8 +3,8 @@ import { getNewlyAiredEpisodes, type NewlyAiredEpisode, type NewlyAiredResult } 
 import { filterAvailableAiredEpisodes } from "./providers"
 
 /** Latest playable episode per series, newest first, from the last seven days. */
-export async function getPlayableNewlyAiredEpisodes(): Promise<NewlyAiredResult> {
-  const result = await getNewlyAiredEpisodes()
+export async function getPlayableNewlyAiredEpisodes(pageLimit: 1 | 4 = 4): Promise<NewlyAiredResult> {
+  const result = await getNewlyAiredEpisodes(pageLimit)
   if (result.status === "unavailable") return result
   const playable = await filterAvailableAiredEpisodes(result.items)
   const seen = new Set<number>()

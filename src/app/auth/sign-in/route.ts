@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { loginEmail, loginUsername } from "@/lib/login"
 import { hostedAdmin } from "@/server/hosted/admin"
-import { redirectWithAuth, setAccountPreferenceCookies } from "@/server/hosted/auth"
+import { redirectWithAuth, setProfileAvatarCookie } from "@/server/hosted/auth"
 import { readAuthForm } from "@/server/hosted/auth-form"
 import { takeAuthRequestSlot } from "@/server/hosted/auth-rate-limit"
 import { hostedMode, hostedOrigin, safeNextPath, supabaseConfig } from "@/server/hosted/config"
@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
     if (error?.status === 429) return fail("rate")
     if (error && error.status && error.status >= 500) return fail("unavailable")
     if (error || !data.user) return fail("credentials")
-    await setAccountPreferenceCookies(response, client, data.user, origin)
+    setProfileAvatarCookie(response, data.user, origin)
     return response
   } catch {
     return fail("unavailable")

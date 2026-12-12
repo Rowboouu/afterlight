@@ -3,6 +3,7 @@
 import Image from 'next/image';
 import { Play } from 'lucide-react';
 import { useState } from 'react';
+import { flixCloudEmbedUrl } from '@/lib/community-embed';
 
 const MEGAPLAY_EPISODE_URL = /^https:\/\/megaplay\.buzz\/stream\/s-2\/\d+\/(?:sub|dub)$/;
 
@@ -14,7 +15,8 @@ export function CommunityEpisode({ url, title, autoplay, artwork, onStart }: {
   onStart: () => void;
 }) {
   const [started, setStarted] = useState(false);
-  if (!MEGAPLAY_EPISODE_URL.test(url)) {
+  const flixCloudUrl = flixCloudEmbedUrl(url);
+  if (!MEGAPLAY_EPISODE_URL.test(url) && !flixCloudUrl) {
     return <div className="video-message" role="status">This community episode link is unsupported.</div>;
   }
 
@@ -31,10 +33,10 @@ export function CommunityEpisode({ url, title, autoplay, artwork, onStart }: {
   return (
     <iframe
       title={title}
-      src={url}
+      src={flixCloudUrl?.toString() ?? url}
       className="absolute inset-0 size-full border-0"
       referrerPolicy="strict-origin-when-cross-origin"
-      allow="fullscreen; picture-in-picture"
+      allow={flixCloudUrl && autoplay ? 'fullscreen; picture-in-picture; autoplay' : 'fullscreen; picture-in-picture'}
       allowFullScreen
     />
   );

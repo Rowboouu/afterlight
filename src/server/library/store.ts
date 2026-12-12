@@ -10,7 +10,7 @@ import { isAnimeId } from "../../lib/anime-id.ts"
 
 export const defaultSettings: Settings = {
   quality: "auto", speed: 1, subtitle: "off", autoplay: false, autoNext: true,
-  provider: "local", directory: "", theme: "dark", autoSkip: false,
+  provider: "local", directory: "", autoSkip: false,
 }
 const statuses = new Set<LibraryStatus>(["watching", "completed", "planned", "on-hold", "dropped"])
 const validEpisode = (episode: number) => Number.isSafeInteger(episode) && episode >= 1 && episode <= 10_000
@@ -117,18 +117,21 @@ export function deleteHistory(animeId?: number, episode?: number) {
 
 export function getSettings(): Settings {
   const row = db.select().from(settings).where(eq(settings.id, 1)).get()
-  return row ? { ...defaultSettings, ...JSON.parse(row.valueJson) } : { ...defaultSettings }
+  if (!row) return { ...defaultSettings }
+  const saved = { ...JSON.parse(row.valueJson) }
+  delete saved.theme
+  return { ...defaultSettings, ...saved }
 }
 
 export function validateSettings(input: Settings): Settings {
-  const { quality, speed, subtitle, autoplay, autoNext, provider, directory, theme, autoSkip } = input
+  const { quality, speed, subtitle, autoplay, autoNext, provider, directory, autoSkip } = input
   if (!shortText(quality, 30) || typeof speed !== "number" || !Number.isFinite(speed) || speed < .25 || speed > 4 ||
     shortText(subtitle, 35) === undefined || shortText(provider, 50) === undefined ||
     shortText(directory, 1500) === undefined || directory && !isAbsolute(directory) ||
-    !["dark", "light", "system"].includes(theme) || ![autoplay, autoNext, autoSkip].every(value => typeof value === "boolean")) {
+    ![autoplay, autoNext, autoSkip].every(value => typeof value === "boolean")) {
     throw new Error("Invalid preferences. Use an absolute path for a local directory.")
   }
-  return { quality, speed, subtitle, autoplay, autoNext, provider, directory, theme, autoSkip }
+  return { quality, speed, subtitle, autoplay, autoNext, provider, directory, autoSkip }
 }
 
 export function putSettings(input: Settings): Settings {

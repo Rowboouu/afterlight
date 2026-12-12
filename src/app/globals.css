@@ -25,6 +25,7 @@
 :root {
   color-scheme: dark;
   --background: #101016;
+  --grain-blend: soft-light;
   --foreground: #f7f2ec;
   --muted: #a9a4af;
   --panel: #191921;
@@ -38,7 +39,11 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
+  --brand-wordmark-filter: brightness(.35);
+  --brand-night-display: none;
+  --brand-day-display: block;
   --background: #f7f3ef;
+  --grain-blend: multiply;
   --foreground: #211d25;
   --muted: #605865;
   --panel: #fff;
@@ -51,7 +56,11 @@
 @media (prefers-color-scheme: light) {
   :root[data-theme="system"] {
     color-scheme: light;
+    --brand-wordmark-filter: brightness(.35);
+    --brand-night-display: none;
+    --brand-day-display: block;
     --background: #f7f3ef;
+    --grain-blend: multiply;
     --foreground: #211d25;
     --muted: #605865;
     --panel: #fff;
@@ -63,7 +72,13 @@
 }
 
 html { background: var(--background); }
-body { margin: 0; background: var(--background); color: var(--foreground); min-height: 100vh; }
+body {
+  margin: 0;
+  background: var(--background) url("/background-grain.png") repeat;
+  background-blend-mode: var(--grain-blend);
+  color: var(--foreground);
+  min-height: 100vh;
+}
 button:not(:disabled), select { cursor: pointer; }
 ::selection { background: var(--accent); color: var(--accent-foreground); }
 :focus-visible { outline: 2px solid #ce8730; outline-offset: 4px; }
@@ -82,6 +97,37 @@ button:not(:disabled), select { cursor: pointer; }
   backdrop-filter: blur(16px);
 }
 .brand { display: inline-flex; align-items: center; gap: 10px; width: max-content; font-weight: 750; letter-spacing: -.055em; font-size: 1.48rem; }
+.header-brand { position: relative; display: flex; min-width: 0; align-items: center; gap: .25rem; }
+.header-brand .brand { min-width: 0; min-height: 44px; }
+.brand-theme-toggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+}
+.brand-theme-toggle:hover { background: var(--panel); }
+.brand-icon {
+  width: clamp(2rem, 3vw, 2.25rem);
+  height: auto;
+}
+.brand-icon--night { display: var(--brand-night-display, block); }
+.brand-icon--day {
+  display: var(--brand-day-display, none);
+  background-color: #f6e2c6;
+  mask-size: contain;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  filter: var(--brand-wordmark-filter, none);
+}
+.brand-wordmark {
+  display: block;
+  width: clamp(7.5rem, 13vw, 9.25rem);
+  min-width: 0;
+  height: auto;
+  filter: var(--brand-wordmark-filter, none);
+}
 .brand-mark { width: 28px; height: 28px; border: 1px solid var(--accent); border-radius: 50%; display: grid; place-items: center; transform: rotate(-25deg); }
 .brand-mark span { width: 14px; height: 14px; border-radius: 50%; background: var(--accent); clip-path: polygon(0 0,100% 0,100% 43%,0 76%); }
 .primary-nav, .header-actions { display: flex; align-items: center; gap: 20px; }

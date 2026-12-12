@@ -25,7 +25,7 @@ const config: NextConfig = {
         { key: "X-Frame-Options", value: "DENY" },
         {
           key: "Content-Security-Policy",
-          value: "base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; frame-src https://www.youtube.com https://megaplay.buzz",
+          value: "base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; frame-src https://www.youtube.com https://megaplay.buzz https://flixcloud.cc",
         },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
       ],

@@ -3,8 +3,13 @@
 import Image from "next/image"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
+import { useEffect, useSyncExternalStore } from "react"
 import { Bookmark, CircleUserRound, Compass, House, Search, Settings } from "lucide-react"
 import { profileAvatars, type AvatarId } from "@/lib/profile"
+import { applyTheme, isLightTheme, restoreAccountTheme, subscribeEffectiveTheme } from "@/lib/theme"
+import brandIcon from "../../public/afterlight.png"
+import dayIcon from "../../public/afterlight-day.png"
+import brandWordmark from "../../public/afterlight_text.png"
 
 const destinations = [
   { href: "/", label: "Home", icon: House },
@@ -16,6 +21,25 @@ export function Navigation({ hosted, avatarId }: { hosted: boolean; avatarId: Av
   const pathname = usePathname()
   const avatar = profileAvatars.find(option => option.id === avatarId)
   const authPage = pathname === "/sign-in" || pathname === "/forgot-password"
+  const light = useSyncExternalStore(subscribeEffectiveTheme, isLightTheme, () => false)
+
+  useEffect(() => {
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+    if (!icon) return
+    icon.setAttribute("href", light ? "/afterlight-day.png" : "/afterlight.png")
+  }, [light, pathname])
+
+  useEffect(() => {
+    if (!hosted || authPage) return
+    const controller = new AbortController()
+    void restoreAccountTheme(controller.signal)
+    return () => controller.abort()
+  }, [hosted, authPage])
+
+  function toggleTheme() {
+    applyTheme(isLightTheme() ? "dark" : "light", hosted && !authPage)
+  }
+
   const links = destinations.map(({ href, label, icon: Icon }) => (
     <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined}>
       <Icon size={19} aria-hidden="true" /><span>{label}</span>
@@ -23,10 +47,17 @@ export function Navigation({ hosted, avatarId }: { hosted: boolean; avatarId: Av
   ))
   return <>
     <header className="site-header">
-      <Link className="brand" href="/" aria-label="Afterlight home">
-        <span className="brand-mark" aria-hidden="true"><span /></span>
-        Afterlight
-      </Link>
+      <div className="header-brand">
+        <button type="button" className="brand-theme-toggle" aria-label="Light mode" aria-pressed={light}
+          title={light ? "Switch to Dark mode" : "Switch to Light mode"} onClick={toggleTheme}>
+          <Image src={brandIcon} className="brand-icon brand-icon--night" alt="" unoptimized />
+          <span className="brand-icon brand-icon--day" aria-hidden="true"
+            style={{ maskImage: `url("${dayIcon.src}")`, aspectRatio: dayIcon.width / dayIcon.height }} />
+        </button>
+        <Link className="brand" href="/" aria-label="Afterlight home">
+          <Image src={brandWordmark} className="brand-wordmark" alt="" unoptimized />
+        </Link>
+      </div>
       <nav className="primary-nav" aria-label="Main navigation">{links}</nav>
       <div className="header-actions">
         <Link className="header-action header-action--search" href="/discover" aria-label="Search anime"><Search size={21} /></Link>

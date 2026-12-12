@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { accountSecurityPath } from "@/lib/login"
-import { redirectWithAuth, setAccountPreferenceCookies } from "@/server/hosted/auth"
+import { redirectWithAuth, setProfileAvatarCookie } from "@/server/hosted/auth"
 import { hostedMode, hostedOrigin, safeNextPath, supabaseConfig } from "@/server/hosted/config"
 
 export async function GET(request: NextRequest) {
@@ -17,6 +17,6 @@ export async function GET(request: NextRequest) {
   const { client, response } = redirectWithAuth(request, target, config, 307)
   const { data, error } = await client.auth.exchangeCodeForSession(code)
   if (error || !data.user) return NextResponse.redirect(fail)
-  await setAccountPreferenceCookies(response, client, data.user, origin)
+  setProfileAvatarCookie(response, data.user, origin)
   return response
 }

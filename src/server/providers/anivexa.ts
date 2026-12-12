@@ -1,11 +1,14 @@
-﻿import type { Item, Source } from '@/lib/contracts'
+import type { Item, Source } from '@/lib/contracts'
+import { FLIXCLOUD_EMBED_HOST, flixCloudEmbedUrl } from '@/lib/community-embed'
 import type { VideoProvider } from './types'
+import { hostedMode } from '../hosted/config'
 
 type Upstream = 'reanime' | 'animegg'
 type Audio = 'sub' | 'dub'
 type EpisodeList = number[]
 
 const timeoutMs = 6_000
+const deferredResolveTimeoutMs = 50_000
 const maxResponseBytes = 512_000
 const successTtlMs = 60_000
 const failureTtlMs = 12_000
@@ -19,7 +22,9 @@ function configuration() {
   if (!rawOrigin || !rawHosts) return undefined
   try {
     const origin = new URL(rawOrigin)
-    if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return undefined
+    const secure = origin.protocol === 'https:'
+    const localHttp = origin.protocol === 'http:' && origin.hostname === '127.0.0.1' && !hostedMode()
+    if ((!secure && !localHttp) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return undefined
     const mediaHosts = new Set(rawHosts.split(',').map(host => host.trim().toLowerCase()).filter(Boolean))
     if (!mediaHosts.size || [...mediaHosts].some(host => host.includes('/') || host.includes(':') || host === '*' || host === '.')) return undefined
     const providers = (rawProviders || 'reanime').split(',').map(value => value.trim().toLowerCase())
@@ -67,9 +72,9 @@ function episodeNumbers(value: unknown): EpisodeList {
   return result
 }
 
-async function readJson(url: URL): Promise<unknown> {
+async function readJson(url: URL, timeout = timeoutMs, signal?: AbortSignal): Promise<unknown> {
   const response = await fetch(url, {
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: signal ? AbortSignal.any([AbortSignal.timeout(timeout), signal]) : AbortSignal.timeout(timeout),
     headers: { accept: 'application/json' },
     cache: 'no-store',
     redirect: 'error',
@@ -137,20 +142,25 @@ function sources(payload: unknown, upstream: Upstream, animeId: number, episode:
   return rows.slice(0, 30).flatMap((row, index): Source[] => {
     if (!row || typeof row !== 'object') return []
     const item = row as Record<string, unknown>
+    if (item.isActive === false) return []
     // The player cannot apply arbitrary request headers, referers, playlist keys, or encryption metadata.
-    if (item.isActive === false ||
+    const requiresSpecialPlayback =
       (item.headers && (typeof item.headers !== 'object' || Object.keys(item.headers).length > 0)) ||
       (item.referer !== undefined && item.referer !== null && item.referer !== '') ||
       (item.playlist_key !== undefined && item.playlist_key !== null && item.playlist_key !== '') ||
-      item.encrypted === true || item.isEncrypted === true) return []
-    const url = mediaUrl(item.url, hosts)
-    const type = url && streamType(item.type, url)
+      item.encrypted === true || item.isEncrypted === true
+    const directUrl = requiresSpecialPlayback ? undefined : mediaUrl(item.url, hosts)
+    const directType = directUrl && streamType(item.type, directUrl)
+    const embed = !directType && upstream === 'reanime' && hosts.has(FLIXCLOUD_EMBED_HOST)
+      ? flixCloudEmbedUrl(item.embed) : undefined
+    const url = embed ?? directUrl
+    const type = embed ? 'embed' : directType
     if (!url || !type) return []
-    const quality = typeof item.quality === 'string' ? item.quality.slice(0, 40) : undefined
+    const quality = !embed && typeof item.quality === 'string' ? item.quality.slice(0, 40) : undefined
     return [{
       id: `anivexa-${upstream}-${animeId}-${episode}-${audio}-${index}`,
       provider: 'anivexa',
-      label: upstream === 'reanime' ? 'ReAnime' : 'AnimeGG',
+      label: embed ? 'ReAnime (FlixCloud)' : upstream === 'reanime' ? 'ReAnime' : 'AnimeGG',
       url: url.href,
       type,
       audio,
@@ -159,16 +169,34 @@ function sources(payload: unknown, upstream: Upstream, animeId: number, episode:
   })
 }
 
-async function resolveAudio(config: NonNullable<ReturnType<typeof configuration>>, upstream: Upstream, animeId: number, episode: number, audio: Audio): Promise<Source[]> {
+async function resolveAudio(config: NonNullable<ReturnType<typeof configuration>>, upstream: Upstream, animeId: number, episode: number, audio: Audio, timeout = timeoutMs, signal?: AbortSignal): Promise<Source[]> {
   try {
     // Rebuild the path from validated components; never follow an upstream-supplied URL or path.
     const endpoint = new URL(`/watch/${upstream}/${animeId}/${audio}/${upstream}-${episode}`, config.origin)
-    const payload = await readJson(endpoint)
+    const payload = await readJson(endpoint, timeout, signal)
     if (payload && typeof payload === 'object' && Array.isArray((payload as { streams?: unknown }).streams)) {
       return sources(payload, upstream, animeId, episode, audio, config.mediaHosts)
     }
     return []
   } catch { return [] }
+}
+
+async function resolveConfigured(animeId: number, episode: number, timeout: number, signal?: AbortSignal): Promise<Source[]> {
+  const config = configuration()
+  if (!config || !validAnimeId(animeId) || !Number.isSafeInteger(episode) || episode < 1 || episode > 10_000) return []
+  const results = await Promise.all(config.providers.flatMap(upstream =>
+    (['sub', 'dub'] as const).map(audio => resolveAudio(config, upstream, animeId, episode, audio,
+      timeout, signal))))
+  return results.flat()
+}
+
+/** Resolve only Anivexa streams; deferred playback may wait longer than normal lookups. */
+export async function resolveAnivexa(animeId: number, episode: number, options: { deferred?: boolean; signal?: AbortSignal } = {}): Promise<Source[]> {
+  const results = await resolveConfigured(animeId, episode, options.deferred ? deferredResolveTimeoutMs : timeoutMs, options.signal)
+  if (!options.deferred) return results
+  const unique = new Map<string, Source>()
+  for (const source of results) if (!unique.has(source.url) && unique.size < 5) unique.set(source.url, source)
+  return [...unique.values()]
 }
 
 export const anivexaProvider: VideoProvider = {
@@ -185,11 +213,7 @@ export const anivexaProvider: VideoProvider = {
     return [...new Set(found.flat())].sort((a, b) => a - b)
   },
   async resolve(anime: Pick<Item, 'id'>, episode: number) {
-    const config = configuration()
-    if (!config || !validAnimeId(anime.id) || !Number.isSafeInteger(episode) || episode < 1 || episode > 10_000) return []
-    const results = await Promise.all(config.providers.flatMap(upstream =>
-      (['sub', 'dub'] as const).map(audio => resolveAudio(config, upstream, anime.id, episode, audio))))
-    return results.flat()
+    return resolveAnivexa(anime.id, episode)
   },
   healthy() { return Boolean(configuration()) },
 }

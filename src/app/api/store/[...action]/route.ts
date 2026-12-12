@@ -1,15 +1,18 @@
 import { NextRequest, NextResponse } from "next/server"
 import { addConfiguredSource, configuredSources, deleteHistory, getHistory, getLibrary, getProgress, getSettings, putLibrary, putProgress, putSettings, recordEpisodeStart, removeConfiguredSource } from "@/server/library/store"
 import { discoverEpisodes, providerHealth, resolveSources } from "@/server/providers"
+import { anivexaProvider, resolveAnivexa } from "@/server/providers/anivexa"
 import { indexDirectory } from "@/server/providers/local"
 import { localRead, localWrite, sameOriginWrite } from "@/server/local-request"
 import { hostedMode } from "@/server/hosted/config"
 import { getHostedSession } from "@/server/hosted/auth"
 import { hostedLibrary, HostedStorageError } from "@/server/hosted/library"
 import { isAnimeId } from "@/lib/anime-id"
+import { isTheme } from "@/lib/theme"
 import { mostRecentPerAnime } from "@/lib/watch-history"
 
 export const runtime = "nodejs"
+export const maxDuration = 60
 const json = (data: unknown, status = 200) => NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } })
 const error = (status: number, code: string, message: string) => json({ code, error: message }, status)
 const forbidden = () => error(403, "LOCAL_ONLY", "Same-origin loopback request required.")
@@ -22,11 +25,11 @@ type Context = { params: Promise<{ action: string[] }> }
 
 async function requestStore(request: Request, write = false) {
   if (!hostedMode()) return (write ? localWrite(request) : localRead(request))
-    ? { hosted: false, store: { getLibrary, getHistory, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory, recordEpisodeStart } }
+    ? { hosted: false as const, store: { getLibrary, getHistory, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory, recordEpisodeStart } }
     : { response: forbidden() }
   if (write && !sameOriginWrite(request)) return { response: error(403, "ORIGIN_REQUIRED", "Same-origin request required.") }
   const session = await getHostedSession()
-  return session ? { hosted: true, store: hostedLibrary(session) }
+  return session ? { hosted: true as const, store: hostedLibrary(session) }
     : { response: error(401, "AUTH_REQUIRED", "Sign in to continue.") }
 }
 
@@ -69,6 +72,7 @@ export async function GET(request: NextRequest, { params }: Context) {
       return json({ history: await store.getHistory(limit) })
     }
     if (key === "settings") return json(await store.getSettings())
+    if (key === "theme") return hosted ? json({ theme: await store.getTheme() }) : notFound()
     if (key === "providers") return json({ providers: providerHealth(), sources: hosted ? [] : configuredSources() })
     if (key === "watch") {
       const id = animeKey(query.get("animeId"))
@@ -77,11 +81,15 @@ export async function GET(request: NextRequest, { params }: Context) {
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")
       const includeEpisodes = query.get("includeEpisodes") !== "0"
       if (query.has("includeEpisodes") && !["0", "1"].includes(query.get("includeEpisodes") ?? "")) return invalid("includeEpisodes must be 0 or 1.")
+      const deferValue = query.get("deferAnivexa")
+      if (query.has("deferAnivexa") && !["0", "1"].includes(deferValue ?? "")) return invalid("deferAnivexa must be 0 or 1.")
+      const deferAnivexa = deferValue === "1"
+      const anivexaPending = deferAnivexa && anivexaProvider.match({ id })
       const settings = store.getSettings()
       const [[sourcesResult, episodesResult], preferences, progress] = await Promise.all([
         Promise.allSettled([
-          Promise.resolve(settings).then(prefs => resolveSources({ id }, episode, prefs.provider)),
-          includeEpisodes ? discoverEpisodes(id) : Promise.resolve([] as number[]),
+          Promise.resolve(settings).then(prefs => resolveSources({ id }, episode, prefs.provider, { deferAnivexa })),
+          includeEpisodes ? discoverEpisodes(id, { deferAnivexa }) : Promise.resolve([] as number[]),
         ]),
         settings,
         store.getProgress(id, episode),
@@ -90,15 +98,25 @@ export async function GET(request: NextRequest, { params }: Context) {
       // prevent an already configured source from playing.
       const sources = sourcesResult.status === "fulfilled" ? sourcesResult.value : []
       const episodes = episodesResult.status === "fulfilled" ? episodesResult.value : []
-      return json({ sources, ...(includeEpisodes ? { episodes } : {}), settings: preferences, progress })
+      return json({ sources, ...(includeEpisodes ? { episodes } : {}), ...(deferAnivexa ? { anivexaPending } : {}), settings: preferences, progress })
     }
     if (key === "episodes" || key === "sources" || key === "progress") {
       const id = animeKey(query.get("animeId"))
       if (id === undefined) return invalid("A valid anime ID is required.")
+      if (key === "sources" && query.has("provider") && query.get("provider") !== "anivexa") return invalid("A supported provider is required.")
       if (key === "episodes") return json({ episodes: await discoverEpisodes(id) })
       const episode = positive(query.get("episode"))
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")
       if (key === "progress") return json({ progress: await store.getProgress(id, episode) })
+      if (query.get("provider") === "anivexa") {
+        const [sources, episodes] = await Promise.all([
+          resolveAnivexa(id, episode, { deferred: true, signal: request.signal }),
+          anivexaProvider.episodes({ id }),
+        ])
+        const numbers = new Set(episodes)
+        if (sources.length) numbers.add(episode)
+        return json({ sources, episodes: [...numbers].sort((a, b) => a - b) })
+      }
       return json({ sources: await resolveSources({ id }, episode, (await store.getSettings()).provider) })
     }
     return notFound()
@@ -129,6 +147,23 @@ export async function PUT(request: NextRequest, { params }: Context) {
   } catch (cause) {
     if (cause instanceof HostedStorageError) return unavailable()
     return invalid(cause instanceof Error ? cause.message : "The change could not be saved.")
+  }
+}
+
+export async function PATCH(request: NextRequest, { params }: Context) {
+  const { response, store, hosted } = await requestStore(request, true)
+  if (response) return response
+  if (!hosted || (await params).action.join("/") !== "theme") return notFound()
+  try {
+    const body = await readJson(request)
+    const { theme } = body
+    if (Object.keys(body).length !== 1 || !isTheme(theme)) {
+      return invalid("Send exactly one supported theme.")
+    }
+    return json({ theme: await store.putTheme(theme) })
+  } catch (cause) {
+    if (cause instanceof HostedStorageError) return unavailable()
+    return invalid(cause instanceof Error ? cause.message : "The theme could not be saved.")
   }
 }
 

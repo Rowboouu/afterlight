@@ -25,16 +25,16 @@ export function providerHealth() {
   return enabledProviders().map(provider => ({ id: provider.id, label: provider.label, healthy: provider.healthy() }))
 }
 
-export async function discoverEpisodes(animeId: number, options?: { waitForRefresh?: boolean }) {
+export async function discoverEpisodes(animeId: number, options?: { waitForRefresh?: boolean; deferAnivexa?: boolean }) {
   const anime = { id: animeId }
-  const results = await Promise.allSettled(enabledProviders().map(async provider => provider.episodes(anime, options)))
+  const results = await Promise.allSettled(enabledProviders().filter(provider => !options?.deferAnivexa || provider !== anivexaProvider).map(async provider => provider.episodes(anime, options)))
   return [...new Set(results.flatMap(result => result.status === "fulfilled" ? result.value : []))].sort((a, b) => a - b)
 }
 
-export async function getEpisodeGrid(anime: Pick<Item, "id" | "malId">): Promise<number[]> {
+export async function getEpisodeGrid(anime: Pick<Item, "id" | "malId">, options: { skipUncachedAnivexa?: boolean } = {}): Promise<number[]> {
   const hosted = hostedMode()
   const settled = await Promise.allSettled([
-    ...enabledProviders().filter(provider => provider !== remoteProvider).map(async provider => provider.episodes(anime)),
+    ...enabledProviders().filter(provider => provider !== remoteProvider && !(options.skipUncachedAnivexa && provider === anivexaProvider)).map(async provider => provider.episodes(anime)),
     ...(hosted ? [] : [Promise.resolve().then(() => configuredSources(anime.id).map(source => source.episode))]),
     (async () => {
       if (!anime.malId) return []
@@ -45,7 +45,9 @@ export async function getEpisodeGrid(anime: Pick<Item, "id" | "malId">): Promise
       return Array.from({ length: total }, (_, index) => index + 1)
     })(),
   ])
-  return [...new Set(settled.flatMap(result => result.status === "fulfilled" ? result.value : []))].sort((a, b) => a - b)
+  const episodes = settled.flatMap(result => result.status === "fulfilled" ? result.value : [])
+  if (options.skipUncachedAnivexa) episodes.push(...cachedAnivexaEpisodes(anime.id))
+  return [...new Set(episodes)].sort((a, b) => a - b)
 }
 
 /** Check saved availability without starting individual provider refreshes from Home. */
@@ -84,8 +86,8 @@ export async function filterAvailableAiredEpisodes<T extends { anime: Pick<Item,
   })
 }
 
-export async function resolveSources(anime: Pick<Item, "id">, episode: number, preference = hostedMode() ? "remote" : getSettings().provider): Promise<Source[]> {
-  const matched = enabledProviders().filter(provider => provider.match(anime))
+export async function resolveSources(anime: Pick<Item, "id">, episode: number, preference = hostedMode() ? "remote" : getSettings().provider, options: { deferAnivexa?: boolean } = {}): Promise<Source[]> {
+  const matched = enabledProviders().filter(provider => provider.match(anime) && !(options.deferAnivexa && provider === anivexaProvider))
     .sort((left, right) => Number(right.id === preference) - Number(left.id === preference))
   const results = await Promise.allSettled(matched.map(provider => provider.resolve(anime, episode)))
   const lists = results.flatMap(result => result.status === "fulfilled" && result.value.length ? [result.value] : [])

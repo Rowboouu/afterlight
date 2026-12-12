@@ -19,6 +19,7 @@ const primaryUser = { id: userId, aud: "authenticated", email: "member@example.t
 const otherUser = { id: otherUserId, aud: "authenticated", email: "friend@example.test", user_metadata: { afterlight_profile: { displayName: "Old name", avatarId: "frieren" } } }
 const usersByAuthorization = new Map([[`Bearer ${token}`, primaryUser], [`Bearer ${otherToken}`, otherUser]])
 const usernames = new Map([[userId, "member"]])
+const hostedSettings = new Map([[userId, { theme: "light", quality: "1080p", autoplay: true }]])
 const calls = []
 let app
 let upstream
@@ -125,7 +126,33 @@ before(async () => {
       response.statusCode = 204
       return response.end()
     }
-    if (pathname === "/rest/v1/settings") return response.end('[{"value_json":{"theme":"light"}}]')
+    if (pathname === "/rest/v1/settings") {
+      const filter = url.searchParams.get("value_json")
+      calls.push({ table: "settings", method: request.method, filter, userId: url.searchParams.get("user_id") })
+      if (request.method === "GET") {
+        const value_json = hostedSettings.get(user.id)
+        return response.end(JSON.stringify(value_json ? [{ value_json }] : []))
+      }
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null
+      if (request.method === "PATCH") {
+        const expected = filter?.startsWith("eq.") ? filter.slice(3) : undefined
+        const current = hostedSettings.get(user.id)
+        if (url.searchParams.get("user_id") === `eq.${user.id}`
+          && expected === JSON.stringify(current) && body?.value_json) {
+          hostedSettings.set(user.id, body.value_json)
+          return response.end(JSON.stringify([{ user_id: user.id }]))
+        }
+        return response.end("[]")
+      }
+      if (request.method === "POST") {
+        if (!hostedSettings.has(user.id) && body?.value_json) hostedSettings.set(user.id, body.value_json)
+        return response.end("[]")
+      }
+      response.statusCode = 405
+      return response.end('{"message":"Method not allowed"}')
+    }
     if (pathname === "/rest/v1/account_usernames") {
       if (request.method === "GET") {
         const username = usernames.get(user.id)
@@ -180,12 +207,14 @@ before(async () => {
         } });
       }
       if (url.origin === "https://anivexa.example" && url.pathname === "/episodes/reanime/64340") {
+        console.error("ANIVEXA_FIXTURE_FETCH " + url.pathname);
         return Response.json({ reanime: { episodes: {
           sub: [1, 7].map(number => ({ number, id: "watch/reanime/64340/sub/reanime-" + number })),
           dub: [{ number: 1, id: "watch/reanime/64340/dub/reanime-1" }],
         } } });
       }
       if (url.origin === "https://anivexa.example" && url.pathname === "/watch/reanime/64340/sub/reanime-1") {
+        console.error("ANIVEXA_FIXTURE_FETCH " + url.pathname);
         return Response.json({ streams: [
           { url: "https://media.anivexa.example/fixture.m3u8", type: "hls", isActive: true },
           { url: "https://outside.example/restricted.m3u8", type: "hls", isActive: true },
@@ -193,7 +222,16 @@ before(async () => {
         ] });
       }
       if (url.origin === "https://anivexa.example" && url.pathname === "/watch/reanime/64340/sub/reanime-7") {
-        return Response.json({ streams: [{ url: "https://media.anivexa.example/episode-7.m3u8", type: "hls", isActive: true }] });
+        console.error("ANIVEXA_FIXTURE_FETCH " + url.pathname);
+        return Response.json({ streams: [
+          { url: "https://media.anivexa.example/episode-7.m3u8", type: "hls", isActive: true },
+          { url: "https://media.anivexa.example/playlist.m3u8", type: "hls", isActive: true, playlist_key: "required" },
+          { embed: "https://flixcloud.cc/e/ReAnime_7-abc?v=2", url: "https://media.anivexa.example/incompatible.m3u8", type: "hls", isActive: true, playlist_key: "required" },
+          { embed: "https://flixcloud.cc/e/bad?id=1", url: "https://media.anivexa.example/bad-query.m3u8", type: "hls", isActive: true, playlist_key: "required" },
+          { embed: "https://flixcloud.cc/watch/wrong-path", url: "https://media.anivexa.example/bad-path.m3u8", type: "hls", isActive: true, playlist_key: "required" },
+          { embed: "https://evil.example/e/foreign", url: "https://media.anivexa.example/foreign.m3u8", type: "hls", isActive: true, playlist_key: "required" },
+          { embed: "https://flixcloud.cc/e/inactive", url: "https://media.anivexa.example/inactive.m3u8", type: "hls", isActive: false, playlist_key: "required" },
+        ] });
       }
       if (url.origin === "https://anivexa.example") return Response.json({ error: "Embed fetch failed: 403" }, { status: 502 });
       if (url.hostname === "graphql.anilist.co") return new Response(JSON.stringify({ data: { Media: {
@@ -221,7 +259,7 @@ before(async () => {
       AFTERLIGHT_HIANIME_ORIGIN: "https://hianime-wrapper.example",
       AFTERLIGHT_HIANIME_EPISODES: '{"64340":{"1":"fixture-title?ep=1","2":"fixture-title?ep=2"}}',
       AFTERLIGHT_ANIVEXA_ORIGIN: "https://anivexa.example",
-      AFTERLIGHT_ANIVEXA_MEDIA_HOSTS: "media.anivexa.example",
+      AFTERLIGHT_ANIVEXA_MEDIA_HOSTS: "media.anivexa.example,flixcloud.cc",
       AFTERLIGHT_STREAM_HOSTS: "media.example",
       CRON_SECRET: "fixture-schedule-secret",
     },
@@ -265,6 +303,56 @@ test("hosted pages and APIs require a session", async () => {
   })).status, 401)
 })
 
+test("hosted settings omit the legacy account theme and preserve playback preferences", async () => {
+  const response = await fetch(base + "/api/store/settings", { headers: { Cookie: cookie } })
+  assert.equal(response.status, 200)
+  const settings = await response.json()
+  assert.equal(settings.theme, undefined)
+  assert.equal(settings.quality, "1080p")
+  assert.equal(settings.autoplay, true)
+})
+
+test("hosted theme sync persists independently from playback settings", async () => {
+  const themeUrl = base + "/api/store/theme"
+  assert.equal((await fetch(themeUrl)).status, 401)
+  const foreign = await fetch(themeUrl, {
+    method: "PATCH", headers: { Cookie: cookie, Origin: "https://outside.example", "Content-Type": "application/json" },
+    body: JSON.stringify({ theme: "dark" }),
+  })
+  assert.equal(foreign.status, 403)
+  const invalid = await fetch(themeUrl, {
+    method: "PATCH", headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ theme: "dark", extra: true }),
+  })
+  assert.equal(invalid.status, 400)
+  const saveTheme = theme => fetch(themeUrl, {
+    method: "PATCH", headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ theme }),
+  })
+  const savedTheme = await saveTheme("dark")
+  assert.equal(savedTheme.status, 200, await savedTheme.clone().text())
+  assert.deepEqual(await savedTheme.json(), { theme: "dark" })
+  assert.deepEqual(await (await fetch(themeUrl, { headers: { Cookie: cookie } })).json(), { theme: "dark" })
+
+  const playback = await fetch(base + "/api/store/settings", { headers: { Cookie: cookie } })
+  assert.equal(playback.status, 200)
+  const beforePut = await playback.json()
+  assert.equal(beforePut.theme, undefined)
+  assert.equal(beforePut.quality, "1080p")
+  assert.equal(beforePut.autoplay, true)
+  const updated = await fetch(base + "/api/store/settings", {
+    method: "PUT", headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ quality: "720p", speed: 1, subtitle: "off", autoplay: false, autoNext: true,
+      provider: "remote", directory: "", autoSkip: false }),
+  })
+  assert.equal(updated.status, 200, await updated.clone().text())
+  const afterPut = await updated.json()
+  assert.equal(afterPut.theme, undefined)
+  assert.equal(afterPut.quality, "720p")
+  assert.equal(afterPut.autoplay, false)
+  assert.deepEqual(await (await fetch(themeUrl, { headers: { Cookie: cookie } })).json(), { theme: "dark" })
+})
+
 test("hosted availability resolves cached MAL IDs and expires at the Manila sync boundary", async () => {
   const response = await fetch(base + "/api/availability?ids=64340,2:2", { headers: { Cookie: cookie } })
   assert.equal(response.status, 200)
@@ -291,14 +379,50 @@ test("hosted playback merges AniKoto and compatible wrapper sources", async () =
     && source.url !== "https://media.anivexa.example/referer.m3u8"))
   const additionalEpisode = await request(7)
   assert.equal(additionalEpisode.status, 200)
-  assert.ok((await additionalEpisode.json()).sources.some(source => /rean/i.test(source.label ?? "") || source.provider === "anivexa"),
+  const episodeSevenSources = (await additionalEpisode.json()).sources
+  assert.ok(episodeSevenSources.some(source => /rean/i.test(source.label ?? "") || source.provider === "anivexa"),
     "Anivexa catalog episode 7 should be available")
+  const flixCloud = episodeSevenSources.find(source => source.url === "https://flixcloud.cc/e/ReAnime_7-abc?v=2")
+  assert.deepEqual(flixCloud && [flixCloud.type, flixCloud.provider, flixCloud.audio], ["embed", "anivexa", "sub"])
+  assert.ok(episodeSevenSources.some(source => source.url === "https://media.anivexa.example/episode-7.m3u8"),
+    "compatible direct streams should remain available")
+  assert.ok(episodeSevenSources.every(source => !["https://flixcloud.cc/e/bad?id=1", "https://flixcloud.cc/watch/wrong-path", "https://evil.example/e/foreign",
+    "https://flixcloud.cc/e/inactive"].includes(source.url)), "invalid and inactive embeds must be omitted")
   const catalog = await fetch(base + "/api/store/episodes?animeId=64340", { headers: { Cookie: cookie } })
   assert.equal(catalog.status, 200)
   assert.ok((await catalog.json()).episodes.includes(7))
   const blocked = await request(2)
   assert.equal(blocked.status, 200)
   assert.ok(!(await blocked.json()).sources.some(source => source.provider === "hianime"))
+})
+
+test("deferred Anivexa sources are fetched separately from the initial watch bundle", async () => {
+  const start = output.length
+  const response = await fetch(base + "/api/store/watch?animeId=64340&episode=1&deferAnivexa=1", { headers: { Cookie: cookie } })
+  assert.equal(response.status, 200, await response.clone().text())
+  const watch = await response.json()
+  assert.equal(watch.anivexaPending, true)
+  assert.ok(watch.sources.some(source => source.provider === "remote"), "AniKoto should be available immediately")
+  assert.ok(watch.sources.some(source => source.provider === "consumet" || source.provider === "hianime"),
+    "wrapper sources should be available immediately")
+  assert.ok(watch.sources.every(source => source.provider !== "anivexa"), "deferred bundle must omit Anivexa sources")
+  await delay(150)
+  assert.doesNotMatch(output.slice(start), /ANIVEXA_FIXTURE_FETCH/,
+    "initial watch bundle must not start Anivexa episode or stream requests")
+
+  const exact = await fetch(base + "/api/store/sources?animeId=64340&episode=7&provider=anivexa", { headers: { Cookie: cookie } })
+  assert.equal(exact.status, 200, await exact.clone().text())
+  const anivexa = await exact.json()
+  assert.deepEqual(anivexa.episodes, [1, 7])
+  assert.ok(anivexa.sources.length > 0)
+  assert.ok(anivexa.sources.every(source => source.provider === "anivexa"))
+  const flixCloud = anivexa.sources.find(source => source.url === "https://flixcloud.cc/e/ReAnime_7-abc?v=2")
+  assert.deepEqual(flixCloud && [flixCloud.type, flixCloud.audio], ["embed", "sub"])
+  assert.ok(anivexa.sources.some(source => source.url === "https://media.anivexa.example/episode-7.m3u8"))
+  assert.ok(anivexa.sources.every(source => !["https://flixcloud.cc/e/bad?id=1", "https://flixcloud.cc/watch/wrong-path",
+    "https://evil.example/e/foreign", "https://flixcloud.cc/e/inactive"].includes(source.url)))
+  const invalid = await fetch(base + "/api/store/sources?animeId=64340&episode=1&provider=unknown", { headers: { Cookie: cookie } })
+  assert.equal(invalid.status, 400)
 })
 
 test("hosted password sign-in resolves usernames and preserves only safe redirects", async () => {
@@ -311,6 +435,7 @@ test("hosted password sign-in resolves usernames and preserves only safe redirec
   assert.equal(failedLocation.pathname, "/sign-in")
   assert.equal(failedLocation.searchParams.get("error"), "credentials", output)
   assert.equal(failedLocation.searchParams.get("next"), "/library")
+  const signInCheckpoint = calls.length
   const response = await fetch(base + "/auth/sign-in", {
     method: "POST", redirect: "manual", headers: { Origin: base },
     body: new URLSearchParams({ identifier: "  MEMBER  ", password: "fixture-password", next: "/profile" }),
@@ -324,8 +449,9 @@ test("hosted password sign-in resolves usernames and preserves only safe redirec
   const session = response.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token=base64-"))
   assert.match(session ?? "", /; HttpOnly\b/)
   assert.match(session ?? "", /; SameSite=Lax\b/i)
-  assert.ok(response.headers.getSetCookie().some(value => value.startsWith("theme=light;")))
+  assert.ok(!response.headers.getSetCookie().some(value => value.startsWith("theme=")))
   assert.ok(response.headers.getSetCookie().some(value => value.startsWith("afterlight-avatar=")))
+  assert.ok(!calls.slice(signInCheckpoint).some(value => value.table === "settings"), "sign-in must not read account settings")
   const emailSignIn = await fetch(base + "/auth/sign-in", {
     method: "POST", redirect: "manual", headers: { Origin: base },
     body: new URLSearchParams({ identifier: "MEMBER@example.test", password: "fixture-password", next: "/a/..//outside.example" }),
@@ -382,6 +508,7 @@ test("password recovery redirects to a generic sent state with a safe recovery d
   })
   assert.equal(completed.status, 307)
   assert.equal(completed.headers.get("location"), base + "/profile?recovery=1#password")
+  assert.ok(!completed.headers.getSetCookie().some(value => value.startsWith("theme=")))
   const sessionCookie = completed.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token=base64-"))?.split(";")[0]
   assert.ok(sessionCookie)
   const page = await fetch(completed.headers.get("location"), { headers: { Cookie: sessionCookie } })
@@ -514,4 +641,5 @@ test("hosted profile updates save only the allowed avatar to the signed-in accou
   })
   assert.equal(signOut.status, 303)
   assert.ok(signOut.headers.getSetCookie().some(value => value.startsWith("afterlight-avatar=;")))
+  assert.ok(!signOut.headers.getSetCookie().some(value => value.startsWith("theme=")))
 })

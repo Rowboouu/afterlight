@@ -5,6 +5,7 @@ import { Navigation } from "@/components/navigation"
 import { NavigationRestoration } from "@/components/navigation-restoration"
 import { hostedMode } from "@/server/hosted/config"
 import { isAvatarId, profileAvatarCookie } from "@/lib/profile"
+import { defaultTheme, themeBootstrap } from "@/lib/theme"
 import "./globals.css"
 
 export const metadata: Metadata = {
@@ -15,11 +16,13 @@ export const metadata: Metadata = {
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const jar = await cookies()
-  const theme = jar.get("theme")?.value
   const hosted = hostedMode()
   const avatar = jar.get(profileAvatarCookie)?.value
   return (
-    <html lang="en" data-theme={theme === "light" || theme === "system" ? theme : "dark"}>
+    <html lang="en" data-theme={defaultTheme} suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
+      </head>
       <body>
         <Navigation hosted={hosted} avatarId={hosted && isAvatarId(avatar) ? avatar : null} />
         <NavigationRestoration />

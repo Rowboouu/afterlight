@@ -91,7 +91,6 @@ export interface Settings {
   autoNext: boolean
   provider: string
   directory: string
-  theme: "dark" | "light" | "system"
   autoSkip: boolean
 }
 

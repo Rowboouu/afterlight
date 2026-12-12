@@ -1,14 +1,16 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { ConfiguredSource, Settings, Source } from '@/lib/contracts';
+import { applyTheme, defaultTheme, readTheme, subscribeTheme } from '@/lib/theme';
 import './settings.css';
 
 type ProviderInfo = { id: string; label: string; healthy: boolean };
 type ProviderData = { providers: ProviderInfo[]; sources: ConfiguredSource[] };
 type SettingsKey = keyof Settings;
-const defaults: Settings = { quality: 'auto', speed: 1, subtitle: 'off', autoplay: false, autoNext: true, provider: '', directory: '', theme: 'dark', autoSkip: false };
+const defaults: Settings = { quality: 'auto', speed: 1, subtitle: 'off', autoplay: false, autoNext: true, provider: '', directory: '', autoSkip: false };
 const settingsKeys = Object.keys(defaults) as SettingsKey[];
+const themeOptions = [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']] as const;
 const freshSource = (): ConfiguredSource => ({ animeId: 1, episode: 1, label: '', type: 'hls', url: '', quality: 'Auto' });
 
 function sourceSignature(source: ConfiguredSource) {
@@ -21,6 +23,7 @@ function sourceSignature(source: ConfiguredSource) {
 }
 
 export default function SettingsPanel({ hosted }: { hosted: boolean }) {
+  const theme = useSyncExternalStore(subscribeTheme, readTheme, () => defaultTheme);
   const [prefs, setPrefs] = useState<Settings>(defaults);
   const [savedPrefs, setSavedPrefs] = useState<Settings | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -39,7 +42,10 @@ export default function SettingsPanel({ hosted }: { hosted: boolean }) {
     void fetch('/api/store/settings', { signal }).then(async response => {
       if (!response.ok) throw new Error();
       const saved = { ...defaults, ...await response.json() as Settings };
-      if (!signal.aborted) { setPrefs(saved); setSavedPrefs(saved); }
+      if (!signal.aborted) {
+        setSavedPrefs(saved);
+        setPrefs(saved);
+      }
     }).catch(() => { if (!signal.aborted) setNotice('Could not load saved settings.'); });
     void fetch('/api/store/providers', { signal }).then(async response => {
       if (!response.ok) throw new Error();
@@ -57,13 +63,12 @@ export default function SettingsPanel({ hosted }: { hosted: boolean }) {
     if (!prefsChanged || busy) return;
     setBusy(true); setNotice('Saving preferences…');
     try {
-      const response = await fetch('/api/store/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(prefs) });
+      const submittedPrefs = prefs;
+      const response = await fetch('/api/store/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(submittedPrefs) });
       if (!response.ok) throw new Error();
       const saved = await response.json() as Settings;
       setSavedPrefs(saved);
-      setPrefs(current => current === prefs ? saved : current);
-      document.documentElement.dataset.theme = saved.theme;
-      document.cookie = `theme=${encodeURIComponent(saved.theme)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+      setPrefs(current => current === submittedPrefs ? saved : current);
       setNotice('Preferences saved.');
     } catch { setNotice('Could not save preferences. Please try again.'); }
     finally { setBusy(false); }
@@ -123,7 +128,20 @@ export default function SettingsPanel({ hosted }: { hosted: boolean }) {
     <div className="settings-layout"><nav className="settings-nav"><a href="#playback">Playback</a><a href="#appearance">Appearance</a><a href="#sources">Streaming sources</a>{!hosted && <a href="#library">Local library</a>}<a href="#data">Data</a></nav>
     <div className="settings-content">
       <section className="settings-card" id="playback"><div className="settings-card-heading"><div><h2>Playback</h2></div></div><fieldset disabled={!savedPrefs} className="settings-fields m-0 min-w-0 border-0 p-0"><label>Preferred quality<select value={prefs.quality} onChange={(e) => update('quality', e.target.value)}><option value="auto">Auto</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="480p">480p</option></select></label><label>Playback speed<select value={prefs.speed} onChange={(e) => update('speed', Number(e.target.value))}>{[0.75, 1, 1.25, 1.5, 2].map((n) => <option key={n} value={n}>{n}×</option>)}</select></label><label>Subtitle preference<select value={prefs.subtitle} onChange={(e) => update('subtitle', e.target.value)}><option value="off">Off</option><option value="en">English</option><option value="ja">Japanese</option><option value="es">Spanish</option></select></label><Toggle title="Autoplay episodes" note="Start playback when you open an episode." value={prefs.autoplay} onChange={(v) => update('autoplay', v)} /><Toggle title="Play next automatically" note="Move forward when an episode ends." value={prefs.autoNext} onChange={(v) => update('autoNext', v)} /><Toggle title="Skip intros and outros" note="Use timestamps included with a source." value={prefs.autoSkip} onChange={(v) => update('autoSkip', v)} /></fieldset></section>
-      <section className="settings-card" id="appearance"><div className="settings-card-heading"><div><h2>Appearance</h2></div></div><div className="theme-options">{(['dark', 'light', 'system'] as const).map((theme) => <button key={theme} disabled={!savedPrefs} className={`theme-option ${prefs.theme === theme ? 'selected' : ''}`} onClick={() => update('theme', theme)}><span className={`theme-swatch ${theme}`} /><span>{theme[0].toUpperCase() + theme.slice(1)}</span>{prefs.theme === theme && <b>✓</b>}</button>)}</div></section>
+      <section className="settings-card" id="appearance">
+        <div className="settings-card-heading"><div><h2>Appearance</h2></div></div>
+        <div className="theme-options">
+          {themeOptions.map(([option, label]) => (
+            <button key={option} type="button" aria-pressed={theme === option}
+              className={`theme-option ${theme === option ? 'selected' : ''}`}
+              onClick={() => applyTheme(option, hosted)}>
+              <span className={`theme-swatch ${option}`} />
+              <span>{label}</span>
+              {theme === option && <b aria-hidden="true">✓</b>}
+            </button>
+          ))}
+        </div>
+      </section>
       <section className="settings-card" id="sources"><div className="settings-card-heading"><div><h2>Streaming sources</h2></div>{!hosted && <p>Add an authorized HLS, MP4, WebM, or official YouTube episode URL.</p>}</div><div className="provider-health">{providers.length ? providers.map((provider) => <div className="health-row" key={provider.id}><span className={provider.healthy ? 'health-dot healthy' : 'health-dot'} /><span>{provider.label}</span><small>{provider.healthy ? 'Available' : 'Needs attention'}</small></div>) : <p className="settings-help">No streaming providers are available.</p>}</div>
         {!hosted && <>
         <div className="source-list">{sources.map((item) => <article className="source-item" key={item.id}><div><b>{item.label || `${item.type.toUpperCase()} source`}</b><small>Anime #{item.animeId} · Episode {item.episode} · {item.type.toUpperCase()}{item.quality ? ` · ${item.quality}` : ''}</small><small className="source-url">{item.url}</small></div><div className="source-actions"><button disabled={busy} onClick={() => { setSource(item); setEditingId(item.id); document.getElementById('source-form')?.scrollIntoView({ behavior: 'smooth' }); }}>Edit</button><button disabled={busy} onClick={() => void deleteSource(item.id)}>Remove</button></div></article>)}</div>

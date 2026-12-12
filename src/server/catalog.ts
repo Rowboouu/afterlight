@@ -1,4 +1,5 @@
 import type { AnimeDetail, CatalogSearchResult, Item, SearchFilters } from "@/lib/contracts"
+import { unstable_cache } from "next/cache"
 import { cached, graph, jikan, notFoundUpstream } from "./catalog-request"
 import { commonsFilms } from "./providers/commons"
 import { publisherLinks } from "./providers/publisher-links"
@@ -194,24 +195,43 @@ export const getHome = (): Promise<Collections> => cached("home", 300, async () 
 export type NewlyAiredEpisode = { anime: Item; episode: number; airingAt: number; popularity?: number }
 export type NewlyAiredResult = { status: "available"; items: NewlyAiredEpisode[] } | { status: "unavailable"; items: [] }
 
-export function getNewlyAiredEpisodes(): Promise<NewlyAiredResult> {
-  return cached<NewlyAiredResult>("newly-aired-episodes", 300, async () => {
-    const to = Math.floor(Date.now() / 1000)
-    const from = to - 7 * 24 * 60 * 60
-    const schedules: AniAiring[] = []
-    const pageCap = 4
-    for (let page = 1; page <= pageCap; page++) {
-      const result = await graph<{ Page: { pageInfo: { hasNextPage: boolean }; airingSchedules: AniAiring[] } }>(`query ($page:Int, $from:Int, $to:Int) {
-        Page(page:$page, perPage:50) {
-          pageInfo { hasNextPage }
-            airingSchedules(airingAt_greater:$from, airingAt_lesser:$to, sort:TIME_DESC) {
-            airingAt episode media { ${fields} popularity isAdult type }
-          }
-        }
-      }`, { page, from, to })
-      schedules.push(...result.Page.airingSchedules)
-      if (!result.Page.pageInfo.hasNextPage) break
+type NewlyAiredPageData = { pageInfo: { hasNextPage?: unknown }; airingSchedules: AniAiring[] }
+type NewlyAiredFirstPage = NewlyAiredPageData & { from: number; to: number }
+
+function fetchNewlyAiredPage(page: number, from: number, to: number): Promise<NewlyAiredPageData> {
+  return graph<{ Page: NewlyAiredPageData }>(`query ($page:Int, $from:Int, $to:Int) {
+    Page(page:$page, perPage:50) {
+      pageInfo { hasNextPage }
+      airingSchedules(airingAt_greater:$from, airingAt_lesser:$to, sort:TIME_DESC) {
+        airingAt episode media { ${fields} popularity isAdult type }
+      }
     }
+  }`, { page, from, to }).then(result => result.Page)
+}
+
+async function fetchFirstAiringPage(): Promise<NewlyAiredFirstPage> {
+  const to = Math.floor(Date.now() / 1000)
+  const from = to - 7 * 24 * 60 * 60
+  return { ...await fetchNewlyAiredPage(1, from, to), from, to }
+}
+
+// Next includes the callback's source in its cache key. Binding gives the
+// separately bundled routes the same callback representation and explicit key.
+const loadFirstAiringPage = unstable_cache(fetchFirstAiringPage.bind(null),
+  ["newly-aired-first-page-v1"], { revalidate: 300 })
+
+export function getNewlyAiredEpisodes(pageLimit: 1 | 4 = 4): Promise<NewlyAiredResult> {
+  return cached("newly-aired-page:1", 300, loadFirstAiringPage).then<NewlyAiredResult>(async firstPage => {
+    const schedules = [...firstPage.airingSchedules]
+    if (pageLimit > 1 && firstPage.pageInfo.hasNextPage === true) {
+      for (let page = 2; page <= pageLimit; page++) {
+        const next = await cached<NewlyAiredPageData>(`newly-aired-page:${firstPage.to}:${page}`, 300,
+          () => fetchNewlyAiredPage(page, firstPage.from, firstPage.to))
+        schedules.push(...next.airingSchedules)
+        if (next.pageInfo.hasNextPage !== true) break
+      }
+    }
+    const { from, to } = firstPage
     const items = schedules.filter(({ airingAt, episode, media }) => Number.isSafeInteger(airingAt)
       && airingAt >= from && airingAt <= to
       && Number.isSafeInteger(episode) && episode >= 1 && episode <= 10_000
