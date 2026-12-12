@@ -42,6 +42,18 @@ function boundedCacheSet(key: string, value: { expiresAt: number; episodes: Epis
   }
 }
 
+/** Return only in-process listings; Home must never trigger provider discovery. */
+export function cachedAnivexaEpisodes(animeId: number): number[] {
+  const config = configuration()
+  if (!config || !validAnimeId(animeId)) return []
+  const now = Date.now()
+  const found = config.providers.flatMap(upstream => {
+    const entry = cache.get(`${config.origin.origin}:${upstream}:${animeId}`)
+    return entry && entry.expiresAt > now ? entry.episodes : []
+  })
+  return [...new Set(found)].sort((a, b) => a - b)
+}
+
 function episodeNumbers(value: unknown): EpisodeList {
   const result: EpisodeList = []
   if (!Array.isArray(value)) return result

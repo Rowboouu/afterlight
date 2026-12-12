@@ -19,11 +19,19 @@ export function yearOf(item: Item) {
 
 export const scoreOf = (item: Item) => ((item.score ?? 0) / 10).toFixed(1)
 
-export function Poster({ item, progress, subtitle }: { item: Item; progress?: Progress; subtitle?: ReactNode }) {
+const airedDate = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "Asia/Manila" })
+
+export function AiredEpisodePoster({ item, episode, airingAt }: { item: Item; episode: number; airingAt: number }) {
+  const date = new Date(airingAt * 1000)
+  return <Poster item={item} episode={episode} subtitle={<>Episode {episode} · <time dateTime={date.toISOString()}>{airedDate.format(date)}</time></>} />
+}
+
+export function Poster({ item, progress, episode, subtitle }: { item: Item; progress?: Progress; episode?: number; subtitle?: ReactNode }) {
   const showAvailability = useEpisodeAvailability()
   const title = titleOf(item)
-  const heading = progress ? `Watch ${title}, episode ${progress.episode}` : `View ${title}`
-  const link = progress ? `/watch/${item.id}/${progress.episode}` : `/anime/${item.id}`
+  const watchEpisode = progress?.episode ?? episode
+  const heading = watchEpisode === undefined ? `View ${title}` : `Watch ${title}, episode ${watchEpisode}`
+  const link = watchEpisode === undefined ? `/anime/${item.id}` : `/watch/${item.id}/${watchEpisode}`
   return (
     <article className="catalog-card relative max-h-[390px] w-full max-w-[180px]">
       <Link className="catalog-card__link" href={link} aria-label={heading} prefetch={false}>
@@ -35,7 +43,7 @@ export function Poster({ item, progress, subtitle }: { item: Item; progress?: Pr
         </div>
         <div className="catalog-card__body">
           <div className="catalog-card__title">{title}</div>
-          <div className="catalog-card__sub">{subtitle ?? (progress ? `Episode ${progress.episode}` : [yearOf(item), item.format?.replaceAll("_", " "), !showAvailability && item.episodes && `${item.episodes} eps`].filter(Boolean).join(" · "))}</div>
+          <div className="catalog-card__sub">{subtitle ?? (watchEpisode === undefined ? [yearOf(item), item.format?.replaceAll("_", " "), !showAvailability && item.episodes && `${item.episodes} eps`].filter(Boolean).join(" · ") : `Episode ${watchEpisode}`)}</div>
         </div>
       </Link>
       <LibraryQuickActions anime={item} />

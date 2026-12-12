@@ -42,6 +42,15 @@ before(async () => {
   testEnv = env
   const init = spawnSync(process.execPath, ["scripts/db-init.mjs"], { env, encoding: "utf8" })
   assert.equal(init.status, 0, init.stderr)
+  const db = new DatabaseSync(env.ANIME_DB_PATH)
+  try {
+    const now = Date.now()
+    db.prepare("INSERT INTO anikoto_cache VALUES (?, ?, ?, ?, ?, ?)").run(708, 708, "708", JSON.stringify([
+      { number: 8, sub: "https://megaplay.buzz/stream/s-2/708/sub" },
+    ]), now, now)
+  } finally {
+    db.close()
+  }
   const port = await portForTest()
   base = `http://127.0.0.1:${port}`
   fixture = join(scratch, "upstream-fixtures.mjs")
@@ -89,18 +98,36 @@ globalThis.fetch = async (input, init) => {
     if (body.query.includes("airingSchedules(")) {
       const { from, to } = body.variables
       const scheduled = (id, name, episode, airingAt, extra = {}) => ({
-        episode, airingAt, media: { ...media, id, idMal: id, title: { english: name }, type: "ANIME", isAdult: false, ...extra },
+        episode, airingAt, media: { ...media, id, idMal: 1, title: { english: name }, type: "ANIME", isAdult: false, ...extra },
       })
-      return Response.json({ data: { Page: { airingSchedules: [
-        scheduled(701, "Earlier Fixture Series", 3, to - 3600),
-        scheduled(702, "Future Fixture Series", 1, to + 3600),
-        scheduled(703, "Adult Fixture Series", 3, to - 300, { isAdult: true }),
-        scheduled(704, "Manga Fixture Series", 8, to - 500, { type: "MANGA" }),
-        scheduled(705, "Old Fixture Series", 5, from - 3600),
-        scheduled(701, "Earlier Fixture Series", 4, to - 1800),
-      ] } } })
+      const page = body.variables.page
+      const matches = Array.from({ length: 25 }, (_, index) =>
+        scheduled(710 + index, "Available Fixture " + (index + 1), 1, to - 1200 - index))
+      const schedules = page === 1 ? [
+        scheduled(701, "Fallback Fixture Series", 2, to - 100),
+        scheduled(702, "Unavailable Fixture Series", 1, to - 200, { idMal: 2 }),
+        scheduled(703, "Above Count Fixture Series", 2, to - 300, { idMal: 1 }),
+        scheduled(704, "Future Fixture Series", 1, to + 3600),
+        scheduled(705, "Adult Fixture Series", 1, to - 400, { isAdult: true }),
+        scheduled(706, "Manga Fixture Series", 1, to - 500, { type: "MANGA" }),
+        scheduled(707, "Old Fixture Series", 1, from - 3600),
+        scheduled(701, "Fallback Fixture Series", 1, to - 600),
+        scheduled(708, "Sparse Fixture Series", 1, to - 620, { idMal: 708 }),
+        scheduled(708, "Sparse Fixture Series", 8, to - 640, { idMal: 708 }),
+        ...matches.slice(0, 6),
+      ] : [...matches.slice(6)]
+      return Response.json({ data: { Page: { airingSchedules: schedules, pageInfo: {
+        hasNextPage: page === 1,
+        // AniList's totals can be stale; the API must derive Discover pagination from hasNextPage.
+        lastPage: 1,
+        total: 1,
+      } } } })
     }
-    if (body.query.includes("Page(page:$page")) return Response.json({ data: { Page: { media: [media], pageInfo: { hasNextPage: false } } } })
+    if (body.query.includes("Page(page:$page")) {
+      const { q, page } = body.variables
+      const hasNextPage = q === "Paged Fixture" && page === 1
+      return Response.json({ data: { Page: { media: [media], pageInfo: { hasNextPage, lastPage: 500 } } } })
+    }
     if (body.query.includes("trending: Page")) {
       return Response.json({ data: { trending: { media: [media] }, popular: { media: [] }, airing: { media: [] }, upcoming: { media: [] }, top: { media: [] } } })
     }
@@ -355,13 +382,66 @@ test("concurrent Home reads share one ranking request without fetching episode l
   assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
 })
 
-test("Home lists the newest aired episode per anime and omits out-of-window and ineligible entries", async () => {
+test("Home lists only available newly aired episodes across AniList pages", async () => {
   const response = await req("/")
   assert.equal(response.status, 200)
   const html = (await response.text()).replaceAll("<!-- -->", "")
-  assert.ok(html.includes("Newly aired episodes") && html.includes("Earlier Fixture Series"))
-  assert.ok(html.includes("Episode 4"), "The newest eligible episode should be shown")
-  assert.ok(!/Future Fixture Series|Adult Fixture Series|Manga Fixture Series|Old Fixture Series|Episode 3 ·/.test(html))
+  assert.ok(html.includes("Newly aired episodes") && html.includes("Fallback Fixture Series"))
+  assert.doesNotMatch(html, /\/watch\/701\/2/, "The older available episode should be used when the newest episode is unavailable")
+  assert.match(html, /href="\/watch\/719\/1"/, "The second AniList page should contribute matches")
+  assert.doesNotMatch(html, /\/watch\/720\/1/, "Home should limit the strip to 12 results")
+  assert.match(html, /href="\/discover\?airing=week"[^>]*>View all</)
+  assert.match(html, /href="\/watch\/701\/1"/)
+  assert.match(html, /href="\/watch\/708\/8"/)
+  assert.doesNotMatch(html, /\/watch\/708\/1/)
+  assert.doesNotMatch(html, /Unavailable Fixture Series|Above Count Fixture Series|Future Fixture Series|Adult Fixture Series|Manga Fixture Series|Old Fixture Series/)
+})
+
+test("Discover applies the weekly airing filter alongside search and paginates playable results", async () => {
+  const first = await req("/api/catalog/search?airing=week")
+  assert.equal(first.status, 200)
+  const { items, hasNext, lastPage: firstLastPage } = await first.json()
+  assert.equal(items.length, 24)
+  assert.equal(hasNext, true)
+  assert.equal(firstLastPage, 2)
+  assert.equal(items[0].id, 701)
+  assert.equal(items[0].airedEpisode.episode, 1)
+  assert.equal(items[1].airedEpisode.episode, 8)
+  assert.ok(Number.isSafeInteger(items[1].airedEpisode.airingAt))
+  assert.ok(items.every(({ id }) => id === 701 || id === 708 || id >= 710))
+
+  const next = await req("/api/catalog/search?airing=week&page=2")
+  assert.equal(next.status, 200)
+  const remaining = await next.json()
+  assert.deepEqual(remaining.items.map(item => item.id), [732, 733, 734])
+  assert.equal(remaining.hasNext, false)
+  assert.equal(remaining.lastPage, 2)
+
+  const filtered = await req("/api/catalog/search?airing=week&q=fixture%2013&genre=Action")
+  assert.equal(filtered.status, 200)
+  assert.deepEqual((await filtered.json()).items.map(item => item.id), [722])
+  assert.equal((await req("/api/catalog/search?airing=month")).status, 400)
+  assert.equal((await req("/api/catalog/search?sort=airing")).status, 400)
+
+  const empty = await req("/api/catalog/search?airing=week&q=no%20matching%20fixture")
+  assert.equal(empty.status, 200)
+  const noResults = await empty.json()
+  assert.deepEqual(noResults.items, [])
+  assert.equal(noResults.lastPage, 0)
+})
+
+test("Discover learns the AniList last page from hasNextPage", async () => {
+  const first = await req("/api/catalog/search?q=Paged%20Fixture")
+  assert.equal(first.status, 200)
+  const starting = await first.json()
+  assert.equal(starting.hasNext, true)
+  assert.equal(starting.lastPage, null)
+
+  const second = await req("/api/catalog/search?q=Paged%20Fixture&page=2")
+  assert.equal(second.status, 200)
+  const terminal = await second.json()
+  assert.equal(terminal.hasNext, false)
+  assert.equal(terminal.lastPage, 2)
 })
 
 test("Home availability reads the SQLite snapshot without reaching Anikoto", async () => {

@@ -3,10 +3,10 @@
 import Image from 'next/image'
 import Link from 'next/link'
 import { Suspense, use, useState } from 'react'
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Play, Star, type LucideIcon } from 'lucide-react'
+import { Play, Star } from 'lucide-react'
 import type { AnimeDetail, EpisodePreview as EpisodePreviewData } from '@/lib/contracts'
 import { preloadWatch, rememberWatchEpisodes } from '@/lib/watch-episodes'
-import { Dropdown } from '@/components/ui/dropdown'
+import { CatalogPager } from './catalog-pager'
 import { LibraryQuickActions } from './library-quick-actions'
 import { PublisherLinks } from '@/components/playback/PublisherLinks'
 import { useNavigationEntryState } from '@/components/navigation-restoration'
@@ -17,18 +17,6 @@ const episodeLoading = <p className="catalog-state" role="status" aria-busy="tru
 type EpisodePreviews = Record<number, EpisodePreviewData>
 type EpisodeGridData = { list: number[] | null; cachedPreviews?: EpisodePreviews }
 const episodesPerPage = 24
-
-function EpisodePageButton({ icon: Icon, label, disabled, onClick }: {
-  icon: LucideIcon
-  label: string
-  disabled: boolean
-  onClick: () => void
-}) {
-  return <button className="catalog-button catalog-button--small catalog-episode-arrow" type="button"
-    aria-label={label} title={label} disabled={disabled} onClick={onClick}>
-    <Icon size={16} aria-hidden="true" />
-  </button>
-}
 
 function EpisodeArtwork({ images, directImages }: {
   images: readonly (string | undefined)[]
@@ -107,17 +95,11 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
         </Link>
       })}
     </div>
-    {pageCount > 1 && <nav aria-label="Episode pages" className="catalog-episode-pagination mx-auto mt-4 flex w-fit max-w-full items-stretch gap-px">
-      <EpisodePageButton icon={ChevronsLeft} label="First episode range" disabled={page === 0} onClick={() => setPage(0)} />
-      <EpisodePageButton icon={ChevronLeft} label="Previous episode range" disabled={page === 0} onClick={() => setPage(page - 1)} />
-      <Dropdown label="Episode range" value={page} onChange={setPage} className="catalog-button catalog-button--small catalog-episode-range"
-        options={Array.from({ length: pageCount }, (_, index) => {
-          const start = index * episodesPerPage
-          return { value: index, label: `Episodes ${list[start]}–${list[Math.min(start + episodesPerPage, list.length) - 1]}` }
-        })} />
-      <EpisodePageButton icon={ChevronRight} label="Next episode range" disabled={page === lastPage} onClick={() => setPage(page + 1)} />
-      <EpisodePageButton icon={ChevronsRight} label="Last episode range" disabled={page === lastPage} onClick={() => setPage(lastPage)} />
-    </nav>}
+    {pageCount > 1 && <CatalogPager label="Episode pages" pageLabel="Episode range" page={page} firstPage={0} lastPage={lastPage} onChange={setPage}
+      options={Array.from({ length: pageCount }, (_, index) => {
+        const start = index * episodesPerPage
+        return { value: index, label: `Episodes ${list[start]}–${list[Math.min(start + episodesPerPage, list.length) - 1]}` }
+      })} />}
   </>
 }
 

@@ -6,12 +6,12 @@ import { openProvider } from './open.ts';
 import { officialProvider } from './official.ts';
 import { commonsProvider } from './commons.ts';
 import { communityWrapperProviders } from './community-wrapper.ts';
-import { anivexaProvider } from './anivexa';
+import { anivexaProvider, cachedAnivexaEpisodes } from './anivexa';
 import { configuredSources, getSettings } from '../library/store.ts';
 import { hostedMode } from '../hosted/config';
 import { getHostedAvailability } from '../hosted/anikoto';
 import { readAnikotoAvailability } from '../library/anikoto-availability';
-import { readCachedAnikotoAudioCounts } from './anikoto';
+import { readCachedAnikotoAudioCounts, readCachedAnikotoEpisodes } from './anikoto';
 
 export const providers: VideoProvider[] = [localProvider, officialProvider, remoteProvider, openProvider, commonsProvider]
 const maxSources = 5
@@ -46,6 +46,42 @@ export async function getEpisodeGrid(anime: Pick<Item, "id" | "malId">): Promise
     })(),
   ])
   return [...new Set(settled.flatMap(result => result.status === "fulfilled" ? result.value : []))].sort((a, b) => a - b)
+}
+
+/** Check saved availability without starting individual provider refreshes from Home. */
+export async function filterAvailableAiredEpisodes<T extends { anime: Pick<Item, 'id' | 'malId'>; episode: number }>(items: readonly T[]): Promise<T[]> {
+  if (!items.length) return []
+  const animeById = new Map(items.map(({ anime }) => [anime.id, anime]))
+  const hosted = hostedMode()
+  const providers = enabledProviders().filter(provider => provider !== remoteProvider && provider !== anivexaProvider)
+  const malIds = [...animeById.values()].flatMap(anime => anime.malId ? [anime.malId] : [])
+  const hostedCounts = hosted ? await getHostedAvailability(malIds).catch(() => undefined) : undefined
+
+  const availability = await Promise.all([...animeById.values()].map(async anime => {
+    const results = await Promise.allSettled([
+      ...providers.map(async provider => provider.episodes(anime)),
+      ...(hosted ? [] : [Promise.resolve().then(() => configuredSources(anime.id).map(source => source.episode))]),
+    ])
+    const episodes = new Set(results.flatMap(result => result.status === "fulfilled" ? result.value : []))
+    for (const episode of cachedAnivexaEpisodes(anime.id)) episodes.add(episode)
+    let total = 0
+    try {
+      const exact = hosted ? undefined : readCachedAnikotoEpisodes(anime.id, anime.malId)
+      if (exact) {
+        for (const episode of exact) episodes.add(episode)
+      } else if (anime.malId) {
+        // Use the same sequential episode assumption as the episode grid for summaries.
+        const counts = hosted ? hostedCounts?.get(anime.malId) : readAnikotoAvailability(anime.malId)
+        total = Math.max(counts?.sub ?? 0, counts?.dub ?? 0)
+      }
+    } catch { /* Keep episodes from other providers if saved AniKoto availability is unavailable. */ }
+    return [anime.id, { episodes, total }] as const
+  }))
+  const byId = new Map(availability)
+  return items.filter(item => {
+    const known = byId.get(item.anime.id)
+    return known && (known.episodes.has(item.episode) || item.episode <= known.total)
+  })
 }
 
 export async function resolveSources(anime: Pick<Item, "id">, episode: number, preference = hostedMode() ? "remote" : getSettings().provider): Promise<Source[]> {

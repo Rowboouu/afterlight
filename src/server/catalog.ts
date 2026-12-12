@@ -1,4 +1,4 @@
-import type { AnimeDetail, Item, SearchFilters } from "@/lib/contracts"
+import type { AnimeDetail, CatalogSearchResult, Item, SearchFilters } from "@/lib/contracts"
 import { cached, graph, jikan, notFoundUpstream } from "./catalog-request"
 import { commonsFilms } from "./providers/commons"
 import { publisherLinks } from "./providers/publisher-links"
@@ -45,6 +45,7 @@ type AniMedia = {
   description?: string
   genres?: string[]
   averageScore?: number
+  popularity?: number
   episodes?: number
   seasonYear?: number
   season?: string
@@ -55,7 +56,7 @@ type AniMedia = {
   startDate?: DateParts
   studios?: { nodes: { name: string }[] }
 }
-type AniPage = { media: AniMedia[]; pageInfo: { hasNextPage: boolean } }
+type AniPage = { media: AniMedia[]; pageInfo: { hasNextPage?: unknown } }
 type AniAiring = { airingAt: number; episode: number; media: AniMedia }
 const fields = `id idMal title { english native romaji } coverImage { extraLarge large } bannerImage
   description(asHtml: false) genres averageScore episodes seasonYear season format status
@@ -103,7 +104,13 @@ type MalMedia = {
   aired?: { from?: string }; genres?: Ref[]; studios?: Ref[]; relations?: { entry: Ref[] }[]
   streaming?: { url?: unknown }[]
 }
-type MalPage = { data: MalMedia[]; pagination: { has_next_page: boolean } }
+type MalPage = { data: MalMedia[]; pagination?: { has_next_page?: unknown; last_visible_page?: unknown } }
+const SEARCH_PAGE_SIZE = 24
+const SEARCH_PAGE_CAP = 500
+
+function terminalLastPage(page: number, count: number): number | null {
+  return count > 0 ? page : page === 1 ? 0 : null
+}
 const malFormat: Record<string, string> = { TV: "TV", MOVIE: "MOVIE", OVA: "OVA", ONA: "ONA", SPECIAL: "SPECIAL", MUSIC: "MUSIC", "TV SPECIAL": "SPECIAL" }
 const malStatus: Record<string, string> = { "Currently Airing": "RELEASING", "Not yet aired": "NOT_YET_RELEASED", "Finished Airing": "FINISHED" }
 const malImage = (images?: Images) => publicImage(images?.webp?.large_image_url || images?.jpg?.large_image_url || images?.jpg?.image_url)
@@ -184,30 +191,34 @@ export const getHome = (): Promise<Collections> => cached("home", 300, async () 
   return { ...collections, featured: (combined.some(item => item.banner) ? combined.filter(item => item.banner) : combined).slice(0, 5) }
 })
 
-export type NewlyAiredEpisode = { anime: Item; episode: number; airingAt: number }
+export type NewlyAiredEpisode = { anime: Item; episode: number; airingAt: number; popularity?: number }
 export type NewlyAiredResult = { status: "available"; items: NewlyAiredEpisode[] } | { status: "unavailable"; items: [] }
 
 export function getNewlyAiredEpisodes(): Promise<NewlyAiredResult> {
   return cached<NewlyAiredResult>("newly-aired-episodes", 300, async () => {
     const to = Math.floor(Date.now() / 1000)
     const from = to - 7 * 24 * 60 * 60
-    const result = await graph<{ Page: { airingSchedules: AniAiring[] } }>(`query ($from:Int, $to:Int) {
-        Page(page:1, perPage:50) {
-          airingSchedules(airingAt_greater:$from, airingAt_lesser:$to, sort:TIME_DESC) {
-            airingAt episode media { ${fields} isAdult type }
+    const schedules: AniAiring[] = []
+    const pageCap = 4
+    for (let page = 1; page <= pageCap; page++) {
+      const result = await graph<{ Page: { pageInfo: { hasNextPage: boolean }; airingSchedules: AniAiring[] } }>(`query ($page:Int, $from:Int, $to:Int) {
+        Page(page:$page, perPage:50) {
+          pageInfo { hasNextPage }
+            airingSchedules(airingAt_greater:$from, airingAt_lesser:$to, sort:TIME_DESC) {
+            airingAt episode media { ${fields} popularity isAdult type }
           }
         }
-      }`, { from, to })
-    const byMedia = new Map<number, NewlyAiredEpisode>()
-    const schedules = result.Page.airingSchedules.filter(schedule => Number.isSafeInteger(schedule.airingAt)
-      && schedule.airingAt >= from && schedule.airingAt <= to).sort((a, b) => b.airingAt - a.airingAt)
-    for (const { media, episode, airingAt } of schedules) {
-      if (!media || media.isAdult || media.type !== "ANIME" || byMedia.has(media.id)) continue
-      if (!Number.isSafeInteger(episode) || episode < 1) continue
-      byMedia.set(media.id, { anime: normalize(media), episode, airingAt })
-      if (byMedia.size >= 12) break
+      }`, { page, from, to })
+      schedules.push(...result.Page.airingSchedules)
+      if (!result.Page.pageInfo.hasNextPage) break
     }
-    return { status: "available", items: [...byMedia.values()] }
+    const items = schedules.filter(({ airingAt, episode, media }) => Number.isSafeInteger(airingAt)
+      && airingAt >= from && airingAt <= to
+      && Number.isSafeInteger(episode) && episode >= 1 && episode <= 10_000
+      && media && !media.isAdult && media.type === "ANIME")
+      .sort((a, b) => b.airingAt - a.airingAt)
+      .map(({ media, episode, airingAt }) => ({ anime: normalize(media), episode, airingAt, popularity: media.popularity }))
+    return { status: "available", items }
   }).catch(() => ({ status: "unavailable", items: [] }))
 }
 
@@ -222,16 +233,20 @@ const sortMal = { popularity: "members", rating: "score", release: "start_date" 
 const statusFilter: Record<string, string> = { FINISHED: "complete", RELEASING: "airing", NOT_YET_RELEASED: "upcoming" }
 const formatFilter: Record<string, string> = { TV: "tv", MOVIE: "movie", OVA: "ova", ONA: "ona", SPECIAL: "special", MUSIC: "music", TV_SHORT: "tv" }
 
-export async function searchCatalog(filters: SearchFilters = {}) {
-  const { q, genre, year, season, format, status, sort = "popularity", page = 1 } = filters
+export async function searchCatalog(filters: SearchFilters = {}): Promise<CatalogSearchResult> {
+  const { q, genre, year, season, format, status, sort: requestedSort = "popularity", page = 1 } = filters
+  const sort = requestedSort === "airing" ? "popularity" : requestedSort
   return cached(`search:${JSON.stringify([q, genre, year, season, format, status, sort, page])}`, 120, async () => {
     try {
       const result = await graph<{ Page: AniPage }>(`query ($page:Int $q:String $genre:String $year:Int $season:MediaSeason $format:MediaFormat $status:MediaStatus $sort:[MediaSort]) {
         Page(page:$page perPage:24) {pageInfo {hasNextPage} media(type:ANIME isAdult:false search:$q genre:$genre seasonYear:$year season:$season format:$format status:$status sort:$sort) {${fields}}}
       }`, { page, q, genre, year, season, format, status, sort: [sortGraph[sort]] })
-      return { items: result.Page.media.map(normalize), page, hasNext: result.Page.pageInfo.hasNextPage }
+      const items = result.Page.media.map(normalize)
+      const reported = result.Page.pageInfo?.hasNextPage
+      const hasNext = page < SEARCH_PAGE_CAP && (reported === true || (typeof reported !== "boolean" && items.length === SEARCH_PAGE_SIZE))
+      return { items, page, hasNext, lastPage: hasNext ? null : terminalLastPage(page, items.length) }
     } catch {
-      if (status && !statusFilter[status] || format && !formatFilter[format] || genre && !genres[genre]) return { items: [], page, hasNext: false }
+      if (status && !statusFilter[status] || format && !formatFilter[format] || genre && !genres[genre]) return { items: [], page, hasNext: false, lastPage: terminalLastPage(page, 0) }
       const query = new URLSearchParams({ page: String(page), limit: "24", sfw: "true", order_by: sortMal[sort], sort: "desc" })
       if (q) query.set("q", q)
       if (genre) query.set("genres", genres[genre].join(","))
@@ -245,7 +260,17 @@ export async function searchCatalog(filters: SearchFilters = {}) {
       }
       const result = await jikan<MalPage>(`/anime?${query}`)
       const items = result.data.map(media => fromMal(media)).filter(item => !season || item.season === season)
-      return { items, page, hasNext: result.pagination.has_next_page }
+      const pagination = result.pagination
+      const rawLastPage = pagination?.last_visible_page
+      const lastPage = typeof rawLastPage === "number" && Number.isSafeInteger(rawLastPage) && rawLastPage >= 1
+        ? Math.min(rawLastPage, SEARCH_PAGE_CAP)
+        : null
+      const reported = pagination?.has_next_page
+      const inferredHasNext = reported === true || (reported !== false && (lastPage !== null
+        ? page < lastPage
+        : result.data.length === SEARCH_PAGE_SIZE))
+      const hasNext = page < SEARCH_PAGE_CAP && inferredHasNext && (lastPage === null || page < lastPage)
+      return { items, page, hasNext, lastPage: lastPage ?? (hasNext ? null : terminalLastPage(page, result.data.length)) }
     }
   })
 }

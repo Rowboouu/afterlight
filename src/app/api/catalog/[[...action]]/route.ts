@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getAnime, getHome, searchCatalog } from "@/server/catalog"
+import { searchWeeklyCatalog } from "@/server/newly-aired"
 import type { SearchFilters } from "@/lib/contracts"
 import { isAnimeId } from "@/lib/anime-id"
 
 const formats = ["TV", "TV_SHORT", "MOVIE", "SPECIAL", "OVA", "ONA", "MUSIC"]
 const statuses = ["FINISHED", "RELEASING", "NOT_YET_RELEASED", "CANCELLED", "HIATUS"]
 const seasons = ["WINTER", "SPRING", "SUMMER", "FALL"]
-const sorts = ["popularity", "rating", "release"] as const
+const sorts = ["popularity", "rating", "release", "airing"] as const
 
 function fail(status: number, code: string, error: string) {
   return NextResponse.json({ code, error }, { status, headers: { "Cache-Control": "no-store" } })
@@ -27,14 +28,17 @@ export async function GET(request: NextRequest, context: { params: Promise<{ act
       const format = query.get("format") || undefined
       const status = query.get("status") || undefined
       const sort = query.get("sort") as SearchFilters["sort"] || undefined
+      const airing = query.get("airing") || undefined
       if ((q?.length ?? 0) > 120 || (genre?.length ?? 0) > 32 ||
           (year !== undefined && (!Number.isInteger(year) || year < 1900 || year > 2100)) ||
           (season && !seasons.includes(season)) || (format && !formats.includes(format)) ||
           (status && !statuses.includes(status)) || (sort && !sorts.includes(sort)) ||
+          (airing && airing !== "week") || (sort === "airing" && airing !== "week") ||
           !Number.isInteger(page) || page < 1 || page > 500) {
         return fail(400, "INVALID_FILTERS", "One or more search filters are invalid.")
       }
-      return NextResponse.json(await searchCatalog({ q, genre, year, page, season, format, status, sort }))
+      const filters: SearchFilters = { q, genre, year, page, season, format, status, sort, airing: airing as SearchFilters["airing"] }
+      return NextResponse.json(airing === "week" ? await searchWeeklyCatalog(filters) : await searchCatalog(filters))
     }
     if (key === "trending" || key === "home" || !key) {
       const data = await getHome()

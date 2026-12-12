@@ -144,7 +144,18 @@ export function Featured({ items }: { items: Item[] }) {
         if (event.key === "ArrowRight") { event.preventDefault(); move(1) }
       }}
     >
-      {heroImage && <Image key={item.id} className="catalog-hero__image" src={heroImage} alt="" fill preload={active.direction === undefined} sizes="100vw" />}
+      {heroImage && (
+        <Image
+          key={item.id}
+          className="catalog-hero__image"
+          src={heroImage}
+          alt=""
+          fill
+          preload={active.direction === undefined}
+          loading={active.direction === undefined ? undefined : "eager"}
+          sizes="100vw"
+        />
+      )}
       <div className="catalog-hero__shade" />
       <div className={`catalog-hero__copy w-full ${multiple ? "md:pt-[clamp(28px,6vw,60px)]! md:pl-24!" : ""}`} role="group" aria-roledescription="slide" aria-label={`${activeIndex + 1} of ${items.length}: ${title}`} aria-live={hovered || focused || reducedMotion ? "polite" : "off"}>
         <div key={item.id} className="catalog-hero__slide">

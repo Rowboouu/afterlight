@@ -152,27 +152,27 @@
 .catalog-button:disabled { opacity: .4; cursor: default; }
 .catalog-detail-control { border-radius: 10px; }
 .catalog-detail-control[aria-disabled="true"] { opacity: .4; cursor: default; }
-.catalog-episode-pagination .catalog-button {
+.catalog-pager .catalog-button {
   border-radius: 0;
   transform: none;
 }
-.catalog-episode-arrow {
+.catalog-pager__arrow {
   flex: none;
   width: 36px;
   padding-inline: 0;
 }
-.catalog-episode-arrow:first-child { border-radius: 8px 0 0 8px; }
-.catalog-episode-arrow:last-child { border-radius: 0 8px 8px 0; }
-.catalog-episode-pagination .catalog-button:focus-visible { position: relative; z-index: 1; }
-.catalog-episode-arrow:disabled {
+.catalog-pager__arrow:first-child { border-radius: 8px 0 0 8px; }
+.catalog-pager__arrow:last-child { border-radius: 0 8px 8px 0; }
+.catalog-pager .catalog-button:focus-visible { position: relative; z-index: 1; }
+.catalog-pager__arrow:disabled {
   background: var(--panel);
   border-color: var(--border);
 }
 @media (width < 400px) {
-  .catalog-episode-pagination .catalog-episode-arrow { width: 32px; }
-  .catalog-episode-pagination .catalog-episode-range { padding-inline: 8px; gap: 4px; }
+  .catalog-pager .catalog-pager__arrow { width: 32px; }
+  .catalog-pager .catalog-pager__select { padding-inline: 8px; gap: 4px; }
 }
-.catalog-episode-range {
+.catalog-pager__select {
   background: color-mix(in srgb, var(--accent) 20%, var(--panel));
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
   font-weight: 650;
@@ -197,8 +197,8 @@
 .library-quick-actions__error { position: absolute; z-index: 4; inset-inline: 6px; bottom: 6px; padding: 5px 7px; border: 1px solid #ef8d8d; border-radius: 7px; background: #261619; color: #ffd6d6; font-size: .7rem; line-height: 1.25; }
 .library-quick-actions__error--detail { position: static; display: block; margin-top: 8px; }
 .library-quick-actions--inline .library-quick-actions__error { inset-inline: auto 0; top: calc(100% + 4px); bottom: auto; width: 170px; }
-.catalog-episode-range:hover,
-.catalog-episode-range[aria-expanded="true"] {
+.catalog-pager__select:hover,
+.catalog-pager__select[aria-expanded="true"] {
   background: color-mix(in srgb, var(--accent) 30%, var(--panel));
   border-color: var(--accent);
 }

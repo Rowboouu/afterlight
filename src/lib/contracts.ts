@@ -64,8 +64,20 @@ export interface SearchFilters {
   season?: string
   format?: string
   status?: string
-  sort?: "popularity" | "rating" | "release"
+  airing?: "week"
+  sort?: "popularity" | "rating" | "release" | "airing"
   page?: number
+}
+
+export interface CatalogSearchItem extends Item {
+  airedEpisode?: { episode: number; airingAt: number }
+}
+
+export interface CatalogSearchResult {
+  items: CatalogSearchItem[]
+  page: number
+  hasNext: boolean
+  lastPage: number | null
 }
 
 export type LibraryStatus = "watching" | "completed" | "planned" | "on-hold" | "dropped"

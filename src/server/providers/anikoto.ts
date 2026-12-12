@@ -50,12 +50,21 @@ function storedEpisodes(row: AnikotoCacheRow | undefined): EpisodeData[] | undef
   } catch { return undefined }
 }
 
-export function readCachedAnikotoAudioCounts(animeId: number, malId?: number): EpisodeAudioCounts | undefined {
+function readLocalAnikotoEpisodes(animeId: number, malId?: number) {
   if (!canLookupAnikoto(animeId)) return undefined
   const row = readAnikotoCache(animeId)
   if (!row || (malId !== undefined && row.malId !== malId) || Date.now() - row.checkedAt >= maxStaleMs) return undefined
-  const episodes = storedEpisodes(row)
+  return storedEpisodes(row)
+}
+
+export function readCachedAnikotoAudioCounts(animeId: number, malId?: number): EpisodeAudioCounts | undefined {
+  const episodes = readLocalAnikotoEpisodes(animeId, malId)
   return episodes ? countEpisodeAudio(episodes) : undefined
+}
+
+/** Exact saved episode numbers, without refreshing the provider cache. */
+export function readCachedAnikotoEpisodes(animeId: number, malId?: number): number[] | undefined {
+  return readLocalAnikotoEpisodes(animeId, malId)?.map(episode => episode.number)
 }
 
 function countEpisodeAudio(episodes: EpisodeData[]): EpisodeAudioCounts {
