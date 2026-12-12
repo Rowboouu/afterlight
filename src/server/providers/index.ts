@@ -3,7 +3,7 @@ import type { VideoProvider } from './types';
 import { remoteProvider } from './remote.ts';
 import { localProvider } from './local.ts';
 import { openProvider } from './open.ts';
-import { officialProvider } from './official.ts';
+import { cachedOfficialEpisodes, officialProvider } from './official.ts';
 import { commonsProvider } from './commons.ts';
 import { communityWrapperProviders } from './community-wrapper.ts';
 import { anivexaProvider, cachedAnivexaEpisodes } from './anivexa';
@@ -55,7 +55,7 @@ export async function filterAvailableAiredEpisodes<T extends { anime: Pick<Item,
   if (!items.length) return []
   const animeById = new Map(items.map(({ anime }) => [anime.id, anime]))
   const hosted = hostedMode()
-  const providers = enabledProviders().filter(provider => provider !== remoteProvider && provider !== anivexaProvider)
+  const providers = enabledProviders().filter(provider => provider !== remoteProvider && provider !== anivexaProvider && provider !== officialProvider)
   const malIds = [...animeById.values()].flatMap(anime => anime.malId ? [anime.malId] : [])
   const hostedCounts = hosted ? await getHostedAvailability(malIds).catch(() => undefined) : undefined
 
@@ -65,6 +65,7 @@ export async function filterAvailableAiredEpisodes<T extends { anime: Pick<Item,
       ...(hosted ? [] : [Promise.resolve().then(() => configuredSources(anime.id).map(source => source.episode))]),
     ])
     const episodes = new Set(results.flatMap(result => result.status === "fulfilled" ? result.value : []))
+    for (const episode of cachedOfficialEpisodes(anime.id)) episodes.add(episode)
     for (const episode of cachedAnivexaEpisodes(anime.id)) episodes.add(episode)
     let total = 0
     try {

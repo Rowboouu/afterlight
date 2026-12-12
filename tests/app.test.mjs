@@ -34,15 +34,20 @@ before(async () => {
   scheduleLog = join(scratch, "schedule.log")
   await writeFile(upstreamLog, "", "utf8")
   await writeFile(scheduleLog, "", "utf8")
+  const { config } = JSON.parse(await readFile(".next/required-server-files.json", "utf8"))
+  // Keep the shared schedule cache in the fixture process and off the build's disk cache.
+  config.experimental.isrFlushToDisk = false
   const env = {
     ...process.env,
     AFTERLIGHT_MODE: "local",
     AFTERLIGHT_ANIVEXA_ORIGIN: "",
+    AFTERLIGHT_YOUTUBE_API_KEY: "",
     VERCEL: "0",
     ANIME_DB_PATH: join(scratch, "test.sqlite"),
     AFTERLIGHT_TEST_UPSTREAM_LOG: upstreamLog,
     AFTERLIGHT_TEST_SCHEDULE_LOG: scheduleLog,
     NEXT_TELEMETRY_DISABLED: "1",
+    __NEXT_PRIVATE_STANDALONE_CONFIG: JSON.stringify(config),
   }
   testEnv = env
   const init = spawnSync(process.execPath, ["scripts/db-init.mjs"], { env, encoding: "utf8" })

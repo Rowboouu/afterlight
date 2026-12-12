@@ -1,4 +1,5 @@
 import type { VideoProvider } from "./types"
+import { automaticYouTubeEnabled, automaticYouTubeEpisodes, cachedAutomaticYouTubeEpisodes } from './youtube-official'
 
 // Publisher uploads. Available episodes and regions depend on each distributor.
 const titles = [
@@ -22,6 +23,15 @@ const titles = [
 
 const findTitle = (id: number) => titles.find(title => title.id === id || title.malId + 1_000_000_000 === id)
 
+function episodeNumbers(animeId: number, discovered: { number: number }[]) {
+  const episodes = [...(findTitle(animeId)?.episodes ?? []), ...discovered]
+  return [...new Set(episodes.map(entry => entry.number))].sort((a, b) => a - b)
+}
+
+export function cachedOfficialEpisodes(animeId: number) {
+  return episodeNumbers(animeId, cachedAutomaticYouTubeEpisodes(animeId))
+}
+
 export function officialEpisodeArtwork(animeId: number): Record<number, string> {
   return Object.fromEntries((findTitle(animeId)?.episodes ?? []).map(episode => [
     episode.number, `https://i.ytimg.com/vi/${episode.videoId}/mqdefault.jpg`,
@@ -31,20 +41,24 @@ export function officialEpisodeArtwork(animeId: number): Record<number, string> 
 export const officialProvider: VideoProvider = {
   id: "official",
   label: "Official YouTube",
-  match: anime => Boolean(findTitle(anime.id)),
-  episodes: anime => findTitle(anime.id)?.episodes.map(episode => episode.number) ?? [],
+  match: anime => Boolean(findTitle(anime.id)) || automaticYouTubeEnabled(anime.id),
+  async episodes(anime) {
+    return episodeNumbers(anime.id, await automaticYouTubeEpisodes(anime.id))
+  },
   async resolve(anime, episode) {
     const title = findTitle(anime.id)
-    const entry = title?.episodes.find(item => item.number === episode)
-    if (!title || !entry) return []
-    return [{
+    const discovered = (await automaticYouTubeEpisodes(anime.id)).filter(entry => entry.number === episode)
+    const legacy = title?.episodes.find(item => item.number === episode)
+    const entries = new Map(discovered.map(entry => [entry.videoId, entry]))
+    if (!entries.size && title && legacy) entries.set(legacy.videoId, { ...legacy, publisher: title.publisher })
+    return [...entries.values()].map(entry => ({
       id: `official-${entry.videoId}`,
       provider: "official",
-      label: title.publisher,
+      label: entry.publisher,
       type: "youtube",
       url: `https://www.youtube.com/watch?v=${entry.videoId}`,
       audio: entry.audio,
-    }]
+    }))
   },
   healthy: () => true,
 }

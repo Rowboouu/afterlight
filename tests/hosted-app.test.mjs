@@ -233,12 +233,51 @@ before(async () => {
           { embed: "https://flixcloud.cc/e/inactive", url: "https://media.anivexa.example/inactive.m3u8", type: "hls", isActive: false, playlist_key: "required" },
         ] });
       }
+      if (url.hostname === "www.googleapis.com" && url.pathname === "/youtube/v3/playlists") {
+        const id = url.searchParams.get("id");
+        const channelId = "UCZGEjiTMwMv-Mf-t3VLBlJQ";
+        if (id === "PLfixture123") return Response.json({ items: [{ id, snippet: { channelId, title: "Fixture Anime" } }] });
+        const items = url.searchParams.get("channelId") === channelId ? [
+          { id: "PLotherSeason123", snippet: { channelId, title: "Fixture Separate Season 2 - Ani-One Philippines" } },
+          { id: "PLmatchedSeason123", snippet: { channelId, title: "Fixture Separate - Ani-One Philippines" } },
+        ] : [];
+        return Response.json({ items });
+      }
+      if (url.hostname === "www.googleapis.com" && url.pathname === "/youtube/v3/playlistItems") {
+        const id = url.searchParams.get("playlistId");
+        const ids = id === "PLfixture123" ? ["yt-valid001", "yt-blocked1", "yt-clip0001", "yt-other001", "yt-region01", "yt-noembed1"]
+          : id === "PLmatchedSeason123" ? ["yt-found001"] : ["yt-wrong001"];
+        return Response.json({ items: ids.map(videoId => ({
+          snippet: { resourceId: { videoId } }, contentDetails: { videoId },
+        })) });
+      }
+      if (url.hostname === "www.googleapis.com" && url.pathname === "/youtube/v3/videos") {
+        const entries = {
+          "yt-valid001": { title: "Fixture Anime Episode 1" },
+          "yt-blocked1": { title: "Fixture Anime Episode 2", privacyStatus: "private" },
+          "yt-clip0001": { title: "Fixture Anime Episode 3", duration: "PT5M" },
+          "yt-other001": { title: "Fixture Anime Episode 4", channelId: "UC-not-allowlisted" },
+          "yt-region01": { title: "Fixture Anime Episode 5", regionRestriction: { blocked: ["PH"] } },
+          "yt-noembed1": { title: "Fixture Anime Episode 6", embeddable: false },
+          "yt-found001": { title: "Fixture Separate Episode 1" },
+          "yt-wrong001": { title: "Fixture Separate Season 2 Episode 1" },
+        };
+        return Response.json({ items: (url.searchParams.get("id") ?? "").split(",").filter(id => entries[id]).map(id => {
+          const { title, channelId = "UCZGEjiTMwMv-Mf-t3VLBlJQ", privacyStatus = "public", embeddable = true, duration = "PT24M", regionRestriction } = entries[id];
+          return { id, snippet: { channelId, title, liveBroadcastContent: "none" }, status: { privacyStatus, embeddable }, contentDetails: { duration, regionRestriction } };
+        }) });
+      }
       if (url.origin === "https://anivexa.example") return Response.json({ error: "Embed fetch failed: 403" }, { status: 502 });
-      if (url.hostname === "graphql.anilist.co") return new Response(JSON.stringify({ data: { Media: {
-        id: 64340, idMal: 64340, title: { english: "Fixture Anime", romaji: "Fixture Anime", native: "Fixture" },
+      if (url.hostname === "graphql.anilist.co") {
+        const id = Number(JSON.parse(init?.body ?? "{}").variables?.id ?? 64340);
+        const title = id === 812346 ? "Fixture Separate" : "Fixture Anime";
+        return new Response(JSON.stringify({ data: { Media: {
+        id, idMal: id, title: { english: title, romaji: title, native: title },
         coverImage: { extraLarge: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx1.jpg" },
-        episodes: 1, genres: [], characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] }
+        episodes: id === 812345 ? 6 : 1, genres: [], characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] },
+        externalLinks: id === 812345 ? [{ type: "STREAMING", url: "https://www.youtube.com/playlist?list=PLfixture123" }] : [],
       } } }), { headers: { "content-type": "application/json" } });
+      }
       if (url.hostname === "api.ani.zip" || url.hostname === "api.jikan.moe") {
         console.error("Hosted page attempted a live preview lookup");
         throw new Error("Unexpected provider request");
@@ -260,6 +299,8 @@ before(async () => {
       AFTERLIGHT_HIANIME_EPISODES: '{"64340":{"1":"fixture-title?ep=1","2":"fixture-title?ep=2"}}',
       AFTERLIGHT_ANIVEXA_ORIGIN: "https://anivexa.example",
       AFTERLIGHT_ANIVEXA_MEDIA_HOSTS: "media.anivexa.example,flixcloud.cc",
+      AFTERLIGHT_YOUTUBE_API_KEY: "youtube-fixture-key",
+      AFTERLIGHT_YOUTUBE_REGION: "PH",
       AFTERLIGHT_STREAM_HOSTS: "media.example",
       CRON_SECRET: "fixture-schedule-secret",
     },
@@ -394,6 +435,22 @@ test("hosted playback merges AniKoto and compatible wrapper sources", async () =
   const blocked = await request(2)
   assert.equal(blocked.status, 200)
   assert.ok(!(await blocked.json()).sources.some(source => source.provider === "hianime"))
+})
+
+test("YouTube publisher playlists expose only eligible official episodes", async () => {
+  const headers = { Cookie: cookie }
+  const response = await fetch(base + "/api/store/sources?animeId=812345&episode=1", { headers })
+  assert.equal(response.status, 200, await response.clone().text())
+  const { sources } = await response.json()
+  assert.deepEqual(sources.filter(source => source.provider === "official").map(({ type, url }) => [type, url]),
+    [["youtube", "https://www.youtube.com/watch?v=yt-valid001"]])
+  const catalog = await fetch(base + "/api/store/episodes?animeId=812345", { headers })
+  assert.equal(catalog.status, 200, await catalog.clone().text())
+  assert.deepEqual((await catalog.json()).episodes, [1])
+  const fallback = await fetch(base + "/api/store/sources?animeId=812346&episode=1", { headers })
+  assert.equal(fallback.status, 200, await fallback.clone().text())
+  assert.deepEqual((await fallback.json()).sources.filter(source => source.provider === "official").map(source => source.url),
+    ["https://www.youtube.com/watch?v=yt-found001"])
 })
 
 test("deferred Anivexa sources are fetched separately from the initial watch bundle", async () => {
