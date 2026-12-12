@@ -9,7 +9,7 @@ import { useRouter } from 'next/navigation';
 import { ArrowLeft, Captions, ChevronLeft, ChevronRight, LoaderCircle, Maximize2, Mic, Minimize2, PictureInPicture2, X } from 'lucide-react';
 import type { AnimeDetail, Item, Source, Settings } from '@/lib/contracts';
 import { notifyWatchHistoryChanged } from '@/lib/watch-history';
-import { loadDeferredAnivexa, loadWatch, preloadWatch } from '@/lib/watch-episodes';
+import { loadDeferredAnivexa, loadEpisodeAvailability, loadWatch, preloadWatch } from '@/lib/watch-episodes';
 import { youtubeVideoId } from '@/lib/youtube';
 import YouTubeEpisode from './YouTubeEpisode';
 import { CommunityEpisode } from './CommunityEpisode';
@@ -23,7 +23,9 @@ type SaveState = 'idle' | 'saved' | 'saving' | 'error';
 type ProgressUpdate = { position: number; duration: number } | { started: true };
 type AnivexaLookup = 'idle' | 'loading' | 'unavailable';
 
-export default function Playback({ anime, episode, episodes }: { anime: AnimeDetail; episode: number; episodes: number[] }) {
+export default function Playback({ anime, episode, episodes, knownEpisodes }: {
+  anime: AnimeDetail; episode: number; episodes: number[]; knownEpisodes: number[];
+}) {
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement>(null);
   const artRef = useRef<Artplayer | null>(null);
@@ -37,7 +39,12 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
   const [sources, setSources] = useState<Source[]>([]);
   const sourcesRef = useRef<Source[]>([]);
   const [deferredEpisodes, setDeferredEpisodes] = useState<number[]>([]);
-  const availableEpisodes = useMemo(() => [...new Set([...episodes, ...deferredEpisodes])].sort((a, b) => a - b), [episodes, deferredEpisodes]);
+  const [discoveredEpisodes, setDiscoveredEpisodes] = useState<number[]>([]);
+  const [checkingEpisodes, setCheckingEpisodes] = useState(true);
+  const confirmedEpisodes = useMemo(() => new Set([
+    ...knownEpisodes, ...discoveredEpisodes, ...deferredEpisodes, ...(sources.length ? [episode] : []),
+  ]), [knownEpisodes, discoveredEpisodes, deferredEpisodes, sources.length, episode]);
+  const availableEpisodes = useMemo(() => [...new Set([...episodes, ...confirmedEpisodes])].sort((a, b) => a - b), [episodes, confirmedEpisodes]);
   const [anivexaLookup, setAnivexaLookup] = useState<AnivexaLookup>('idle');
   const anivexaPending = anivexaLookup === 'loading';
   const anivexaPendingRef = useRef(false);
@@ -103,6 +110,17 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
     queueMicrotask(() => void loadEpisode());
     return () => controller.abort();
   }, [anime.id, episode, episodes, selectSourceIndex]);
+
+  useEffect(() => {
+    if (loading) return;
+    const controller = new AbortController();
+    void loadEpisodeAvailability(anime.id, controller.signal).then(available => {
+      if (!controller.signal.aborted) setDiscoveredEpisodes(available);
+    }).catch(() => {}).finally(() => {
+      if (!controller.signal.aborted) setCheckingEpisodes(false);
+    });
+    return () => controller.abort();
+  }, [anime.id, loading]);
 
   useEffect(() => {
     if (!anivexaPending) return;
@@ -435,7 +453,8 @@ export default function Playback({ anime, episode, episodes }: { anime: AnimeDet
           </section>}
           <PublisherLinks links={anime.publisherLinks} />
         </section>
-        <WatchEpisodes episodes={availableEpisodes} episode={episode} loading={false} onSelect={number => { if (number !== episode) goEpisode(number); }} />
+        <WatchEpisodes episodes={availableEpisodes} knownEpisodes={confirmedEpisodes} episode={episode} loading={checkingEpisodes || anivexaPending}
+          onSelect={number => { if (number !== episode) goEpisode(number); }} />
         <WatchAnimeInfo anime={anime} />
         <WatchSidebar anime={anime} />
       </div>

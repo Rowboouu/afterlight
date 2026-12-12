@@ -1,4 +1,4 @@
-import type { Item, Source } from '@/lib/contracts';
+import type { AnimeDetail, EpisodeGrid, Item, Source } from '@/lib/contracts';
 import type { VideoProvider } from './types';
 import { remoteProvider } from './remote.ts';
 import { localProvider } from './local.ts';
@@ -31,11 +31,14 @@ export async function discoverEpisodes(animeId: number, options?: { waitForRefre
   return [...new Set(results.flatMap(result => result.status === "fulfilled" ? result.value : []))].sort((a, b) => a - b)
 }
 
-export async function getEpisodeGrid(anime: Pick<Item, "id" | "malId">, options: { skipUncachedAnivexa?: boolean } = {}): Promise<number[]> {
+export async function getEpisodeGrid(anime: Pick<AnimeDetail, "id" | "malId" | "airedEpisodeCount">): Promise<EpisodeGrid> {
   const hosted = hostedMode()
   const settled = await Promise.allSettled([
-    ...enabledProviders().filter(provider => provider !== remoteProvider && !(options.skipUncachedAnivexa && provider === anivexaProvider)).map(async provider => provider.episodes(anime)),
-    ...(hosted ? [] : [Promise.resolve().then(() => configuredSources(anime.id).map(source => source.episode))]),
+    ...[openProvider, commonsProvider, ...communityWrapperProviders].map(async provider => provider.episodes(anime)),
+    ...(hosted ? [] : [
+      Promise.resolve().then(() => localProvider.episodes(anime)),
+      Promise.resolve().then(() => configuredSources(anime.id).map(source => source.episode)),
+    ]),
     (async () => {
       if (!anime.malId) return []
       const counts = hosted ? (await getHostedAvailability([anime.malId])).get(anime.malId) : readAnikotoAvailability(anime.malId)
@@ -45,9 +48,11 @@ export async function getEpisodeGrid(anime: Pick<Item, "id" | "malId">, options:
       return Array.from({ length: total }, (_, index) => index + 1)
     })(),
   ])
-  const episodes = settled.flatMap(result => result.status === "fulfilled" ? result.value : [])
-  if (options.skipUncachedAnivexa) episodes.push(...cachedAnivexaEpisodes(anime.id))
-  return [...new Set(episodes)].sort((a, b) => a - b)
+  const known = settled.flatMap(result => result.status === "fulfilled" ? result.value : [])
+  known.push(...cachedOfficialEpisodes(anime.id), ...cachedAnivexaEpisodes(anime.id))
+  const knownSources = [...new Set(known.filter(number => Number.isSafeInteger(number) && number > 0 && number <= 10_000))].sort((a, b) => a - b)
+  const list = knownSources.length ? knownSources : Array.from({ length: Math.min(10_000, Math.max(0, anime.airedEpisodeCount ?? 0)) }, (_, index) => index + 1)
+  return { list, knownSources }
 }
 
 /** Check saved availability without starting individual provider refreshes from Home. */

@@ -33,6 +33,6 @@ export default async function WatchPage({ params }: Props) {
   } catch { /* Database initialization may not be available yet. */ }
   if (!anime) anime = { id: animeId, title: `Configured anime #${animeId}`, genres: [], characters: [], related: [], recommendations: [] };
   if (!anime.publisherLinks) anime = { ...anime, publisherLinks: publisherLinks(undefined, animeId) };
-  const episodes = await getEpisodeGrid(anime, { skipUncachedAnivexa: true });
-  return <Playback key={`${animeId}-${episodeNumber}`} anime={anime} episode={episodeNumber} episodes={episodes} />;
+  const grid = await getEpisodeGrid(anime);
+  return <Playback key={`${animeId}-${episodeNumber}`} anime={anime} episode={episodeNumber} episodes={grid.list} knownEpisodes={grid.knownSources} />;
 }

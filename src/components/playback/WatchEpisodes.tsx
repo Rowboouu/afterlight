@@ -6,8 +6,9 @@ import { Dropdown } from '@/components/ui/dropdown';
 
 type EpisodeRange = { start: number; end: number; label: string };
 
-export function WatchEpisodes({ episodes, episode, loading, onSelect }: {
+export function WatchEpisodes({ episodes, knownEpisodes, episode, loading, onSelect }: {
   episodes: number[];
+  knownEpisodes: ReadonlySet<number>;
   episode: number;
   loading: boolean;
   onSelect: (episode: number) => void;
@@ -28,6 +29,7 @@ export function WatchEpisodes({ episodes, episode, loading, onSelect }: {
     ?? ranges[0]?.start;
   const visibleEpisodes = episodes.filter(number => selectedRange === undefined
     || (number >= selectedRange && number < selectedRange + 100));
+  const unconfirmed = visibleEpisodes.some(number => !knownEpisodes.has(number));
 
   useEffect(() => {
     const panel = episodeList.current;
@@ -66,22 +68,26 @@ export function WatchEpisodes({ episodes, episode, loading, onSelect }: {
         <label className="sr-only" htmlFor="watch-find-episode">Find episode by number</label>
         <input id="watch-find-episode" inputMode="numeric" pattern="[0-9]*" value={search} disabled={!episodes.length}
           onChange={event => { setSearch(event.target.value); setMissing(false); }} placeholder="Find #" />
-        <button type="submit" aria-label="Find episode" disabled={!search.trim() || loading || !episodes.length}>
+        <button type="submit" aria-label="Find episode" disabled={!search.trim() || !episodes.length}>
           <Search size={13} aria-hidden="true" />
         </button>
       </form>
     </div>
     <div ref={episodeList} className="watch-episode-numbers">
       {missing && <p role="status" className="mb-3 text-xs text-[var(--muted)]">Episode {search} is unavailable.</p>}
-      {loading ? <p role="status" className="py-4 text-sm text-[var(--muted)]">Loading episodes…</p>
-        : episodes.length === 0 ? <p role="status" className="py-4 text-sm text-[var(--muted)]">No playable episodes are configured.</p>
-          : <div className="watch-episode-grid grid grid-cols-5 gap-[3px]">
+      {episodes.length === 0 ? <p role="status" className="py-4 text-sm text-[var(--muted)]">{loading ? 'Checking episode sources…' : 'No episodes to list.'}</p>
+        : <>
+          {unconfirmed && <p role="status" className="mb-2 text-xs text-[var(--muted)]">{loading ? 'Checking episode sources…' : 'Some episode sources are unconfirmed.'}</p>}
+          <div className="watch-episode-grid grid grid-cols-5 gap-[3px]">
             {visibleEpisodes.map(number => <button key={number} type="button" onClick={() => onSelect(number)}
               aria-label={`Episode ${number}`} aria-current={number === episode ? 'true' : undefined}
+              aria-description={knownEpisodes.has(number) ? undefined : 'Playback source unconfirmed'}
+              title={knownEpisodes.has(number) ? undefined : 'Source unconfirmed'}
               className="watch-episode-number">
               {number}
             </button>)}
-          </div>}
+          </div>
+        </>}
     </div>
   </aside>;
 }

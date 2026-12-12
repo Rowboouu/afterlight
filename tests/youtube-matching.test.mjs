@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { matchesYouTubePlaylist, youtubeEpisodeNumber } from '../src/server/providers/youtube-matching.ts'
+import { matchesYouTubePlaylist, youtubeEpisodeNumber, youtubeSplitEpisodeNumber, youtubeSplitSeason } from '../src/server/providers/youtube-matching.ts'
 
 test('playlist matching is exact after punctuation and Unicode normalization', () => {
   assert.equal(matchesYouTubePlaylist('Sasaki and Peeps S2 – Muse Philippines', ['Sasaki and Peeps S2']), true)
@@ -30,4 +30,21 @@ test('episode parser rejects uncertain or non-episode titles', () => {
   assert.equal(youtubeEpisodeNumber('Anime #1 / #2'), undefined)
   assert.equal(youtubeEpisodeNumber('《MAO摩緒》#1 預告'), undefined)
   assert.equal(youtubeEpisodeNumber('Anime Episode 1 Episode 2'), undefined)
+})
+
+test('split seasons use a verified preceding part and explicit publisher season numbers', () => {
+  const installment = { titles: ['Attack on Titan Season 3 Part 2'], episodes: 10 }
+  const preceding = { titles: ['Attack on Titan Season 3'], episodes: 12 }
+  const split = youtubeSplitSeason(installment, [preceding])
+  assert.ok(split)
+  assert.deepEqual(split.playlistAliases, ['attack on titan', 'attack on titan season 3'])
+  assert.equal(youtubeSplitEpisodeNumber('Attack on Titan - Episode 50 (S3E13) [English Sub]', split), 1)
+  assert.equal(youtubeSplitEpisodeNumber('Attack on Titan - Episode 59 (S3E22) [English Sub]', split), 10)
+  assert.equal(youtubeSplitEpisodeNumber('Attack on Titan - Episode 49 (S3E12)', split), undefined)
+  assert.equal(youtubeSplitEpisodeNumber('Attack on Titan - Episode 60 (S4E13)', split), undefined)
+  assert.equal(youtubeSplitEpisodeNumber('Attack on Titan - Episode 60 (S3E23)', split), undefined)
+  assert.equal(youtubeSplitEpisodeNumber('Another Series - Episode 50 (S3E13)', split), undefined)
+  assert.equal(youtubeSplitEpisodeNumber('Attack on Titan - Episode 50', split), undefined)
+  assert.equal(youtubeSplitSeason(installment, []), undefined)
+  assert.equal(youtubeSplitSeason(installment, [preceding, preceding]), undefined)
 })

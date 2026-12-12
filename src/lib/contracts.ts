@@ -20,10 +20,16 @@ export interface Item {
 }
 
 export interface AnimeDetail extends Item {
+  airedEpisodeCount?: number
   characters: { id: number; name: string; image?: string; role?: string }[]
   related: Item[]
   recommendations: Item[]
   publisherLinks?: { name: string; url: string }[]
+}
+
+export interface EpisodeGrid {
+  list: number[]
+  knownSources: number[]
 }
 
 export type EpisodePreview = {

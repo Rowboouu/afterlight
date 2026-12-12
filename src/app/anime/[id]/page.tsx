@@ -29,9 +29,9 @@ export default async function AnimePage({ params }: { params: Promise<{ id: stri
       await refreshHostedEpisodePreview(malId).catch(() => undefined)
     })
   }
-  const episodeGrid = Promise.all([episodes, cached]).then(([list, cachedPreviews]) => ({ list, cachedPreviews }))
-  const previews = !hosted && malId ? episodes.then(list => list?.length
-    ? getEpisodePreviewMetadata(malId, list)
+  const episodeGrid = Promise.all([episodes, cached]).then(([grid, cachedPreviews]) => ({ ...grid, cachedPreviews }))
+  const previews = !hosted && malId ? episodes.then(grid => grid.list.length
+    ? getEpisodePreviewMetadata(malId, grid.list)
     : {}).catch(() => ({})) : undefined
   return (
     <main className="catalog-page catalog-page--wide">

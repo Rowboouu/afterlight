@@ -1,8 +1,8 @@
-import type { AnimeDetail } from '@/lib/contracts'
+import type { AnimeDetail, Item } from '@/lib/contracts'
 import { getAnime } from '../catalog'
 import { cached } from '../catalog-request'
 import { getYoutubeChannelPlaylists, getYoutubePlaylistVideos, getYoutubePlaylists, getYoutubeVideos, type YoutubeVideo } from './youtube-api'
-import { matchesYouTubePlaylist, youtubeEpisodeNumber } from './youtube-matching'
+import { matchesYouTubePlaylist, youtubeEpisodeNumber, youtubeSplitEpisodeNumber, youtubeSplitSeason } from './youtube-matching'
 
 const publishers = new Map([
   ['UCZGEjiTMwMv-Mf-t3VLBlJQ', 'Ani-One Philippines'],
@@ -50,9 +50,14 @@ function isPlayable(video: YoutubeVideo, country: string) {
     && !restrictions?.blocked?.includes(country)
 }
 
+function animeAliases(anime: Item) {
+  return [anime.title, anime.english, anime.romaji, anime.native].filter((title): title is string => Boolean(title))
+}
+
 async function lookup(anime: AnimeDetail, key: string, country: string, signal: AbortSignal) {
   const playlistIds = allowedPlaylistIds(anime)
-  const aliases = [anime.title, anime.english, anime.romaji, anime.native].filter((title): title is string => Boolean(title))
+  const aliases = animeAliases(anime)
+  let split: ReturnType<typeof youtubeSplitSeason>
   let playlists = playlistIds.length
     ? (await getYoutubePlaylists(key, playlistIds, signal)).filter(playlist => playlistIds.includes(playlist.id) && publishers.has(playlist.channelId)) : []
   if (!playlists.length) {
@@ -61,6 +66,14 @@ async function lookup(anime: AnimeDetail, key: string, country: string, signal: 
     const available = catalogs.flatMap(result => result.status === 'fulfilled' ? result.value : [])
     if (!available.length && catalogs.every(result => result.status === 'rejected')) throw new Error('YouTube playlists are unavailable')
     playlists = available.filter(playlist => publishers.has(playlist.channelId) && matchesYouTubePlaylist(playlist.title, aliases))
+    if (!playlists.length) {
+      split = youtubeSplitSeason({ titles: aliases, episodes: anime.episodes },
+        anime.related.map(item => ({ titles: animeAliases(item), episodes: item.episodes })))
+      if (split) {
+        const splitAliases = split.playlistAliases
+        playlists = available.filter(playlist => publishers.has(playlist.channelId) && matchesYouTubePlaylist(playlist.title, splitAliases))
+      }
+    }
   }
 
   const candidates = await Promise.allSettled(playlists.slice(0, maximumPlaylists).map(async playlist => {
@@ -70,7 +83,7 @@ async function lookup(anime: AnimeDetail, key: string, country: string, signal: 
     const videos = await getYoutubeVideos(key, ids, signal)
     return videos.flatMap((video): OfficialEpisode[] => {
       if (video.channelId !== playlist.channelId || !isPlayable(video, country)) return []
-      const number = youtubeEpisodeNumber(video.title)
+      const number = split ? youtubeSplitEpisodeNumber(video.title, split) : youtubeEpisodeNumber(video.title)
       if (!number || (anime.episodes && number > anime.episodes)) return []
       return [{ number, videoId: video.id, publisher, audio: video.audioLanguage }]
     })

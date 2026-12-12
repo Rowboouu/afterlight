@@ -14,9 +14,28 @@ export async function loadDeferredAnivexa(animeId: number, episode: number, sign
 }
 
 const lists = new Map<number, { episodes: number[]; expiresAt: number }>()
+const availability = new Map<number, { episodes: number[]; expiresAt: number }>()
 const listLifetime = 5 * 60_000
 const maxLists = 32
 let nextWatch: { animeId: number; episode: number; expiresAt: number; request: Promise<WatchData> } | undefined
+
+export async function loadEpisodeAvailability(animeId: number, signal: AbortSignal, refresh = false): Promise<number[]> {
+  signal.throwIfAborted()
+  const saved = availability.get(animeId)
+  if (!refresh && saved && saved.expiresAt > Date.now()) return saved.episodes
+  const response = await fetch(`/api/store/episodes?animeId=${animeId}`, { signal })
+  if (!response.ok) throw new Error('Could not check episode availability')
+  const { episodes } = await response.json() as { episodes: unknown }
+  if (!Array.isArray(episodes)) throw new Error('Invalid episode list')
+  const numbers = episodes.filter(number => Number.isSafeInteger(number) && number >= 1 && number <= 10_000)
+  availability.delete(animeId)
+  availability.set(animeId, { episodes: numbers, expiresAt: Date.now() + 30_000 })
+  if (availability.size > maxLists) {
+    const oldest = availability.keys().next()
+    if (!oldest.done) availability.delete(oldest.value)
+  }
+  return numbers
+}
 
 export function readWatchEpisodes(animeId: number) {
   const stored = lists.get(animeId)

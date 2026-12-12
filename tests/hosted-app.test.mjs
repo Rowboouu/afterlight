@@ -88,7 +88,10 @@ before(async () => {
         anime_id: 64340, mal_id: 64340, series_id: "64340", episodes_json: [{ number: 1, sub: "https://megaplay.buzz/stream/s-2/64340/sub" }],
         checked_at: Date.now(),
       }]))
-      if (pathname === "/rest/v1/anikoto_summary_snapshot") return response.end('[{"mal_id":64340,"sub_count":11,"dub_count":2}]')
+      if (pathname === "/rest/v1/anikoto_summary_snapshot") {
+        calls.push({ summaryMalIds: url.searchParams.get("mal_id") })
+        return response.end('[{"mal_id":64340,"sub_count":11,"dub_count":2}]')
+      }
       if (pathname === "/rest/v1/anikoto_verified_counts") return response.end("[]")
       if (pathname === "/rest/v1/anikoto_sync_control") {
         const lastCycle = new Date()
@@ -234,6 +237,7 @@ before(async () => {
         ] });
       }
       if (url.hostname === "www.googleapis.com" && url.pathname === "/youtube/v3/playlists") {
+        console.error("YOUTUBE_FIXTURE_FETCH " + url.pathname);
         const id = url.searchParams.get("id");
         const channelId = "UCZGEjiTMwMv-Mf-t3VLBlJQ";
         if (id === "PLfixture123") return Response.json({ items: [{ id, snippet: { channelId, title: "Fixture Anime" } }] });
@@ -271,10 +275,13 @@ before(async () => {
       if (url.hostname === "graphql.anilist.co") {
         const id = Number(JSON.parse(init?.body ?? "{}").variables?.id ?? 64340);
         const title = id === 812346 ? "Fixture Separate" : "Fixture Anime";
+        const status = id === 104578 ? "FINISHED" : id === 812347 ? "RELEASING" : id === 812348 ? "NOT_YET_RELEASED" : undefined;
         return new Response(JSON.stringify({ data: { Media: {
-        id, idMal: id, title: { english: title, romaji: title, native: title },
+        id, idMal: id === 104578 ? 38524 : id, title: { english: title, romaji: title, native: title },
         coverImage: { extraLarge: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx1.jpg" },
-        episodes: id === 812345 ? 6 : 1, genres: [], characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] },
+        episodes: id === 104578 ? 10 : id === 812347 || id === 812348 ? 12 : id === 812345 ? 6 : 1,
+        status, nextAiringEpisode: id === 812347 ? { episode: 4 } : id === 812348 ? { episode: 1 } : undefined,
+        genres: [], characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] },
         externalLinks: id === 812345 ? [{ type: "STREAMING", url: "https://www.youtube.com/playlist?list=PLfixture123" }] : [],
       } } }), { headers: { "content-type": "application/json" } });
       }
@@ -595,6 +602,35 @@ test("hosted library queries use the verified account and block foreign-origin w
   })
   assert.equal(foreign.status, 403)
   assert.equal((await fetch(base + "/api/media/test", { headers: { Cookie: cookie } })).status, 403)
+})
+
+test("episode grids render known aired numbers without waiting for playback providers", async () => {
+  const headers = { Cookie: cookie }
+  const start = output.length
+  const complete = await fetch(base + "/anime/104578", { headers })
+  assert.equal(complete.status, 200)
+  const details = await complete.text()
+  assert.match(details, /href="\/watch\/104578\/1"/)
+  assert.match(details, /href="\/watch\/104578\/10"/)
+  assert.doesNotMatch(details, /href="\/watch\/104578\/11"/)
+  assert.match(details, /Source unconfirmed/)
+  assert.ok(calls.some(call => call.summaryMalIds === "in.(38524)"), "the AniList entry must look up counts by its MAL ID")
+
+  const watch = await fetch(base + "/watch/104578/1", { headers })
+  assert.equal(watch.status, 200)
+  const watchHtml = await watch.text()
+  assert.match(watchHtml, /aria-label="Episode 10"[^>]*aria-description="Playback source unconfirmed"/)
+  assert.doesNotMatch(watchHtml, /aria-label="Episode 11"/)
+
+  const airing = await fetch(base + "/anime/812347", { headers })
+  assert.equal(airing.status, 200)
+  const airingHtml = await airing.text()
+  assert.match(airingHtml, /href="\/watch\/812347\/3"/)
+  assert.doesNotMatch(airingHtml, /href="\/watch\/812347\/4"/)
+  const upcoming = await fetch(base + "/anime/812348", { headers })
+  assert.equal(upcoming.status, 200)
+  assert.doesNotMatch(await upcoming.text(), /href="\/watch\/812348\/\d+"/)
+  assert.doesNotMatch(output.slice(start), /(?:YOUTUBE|ANIVEXA)_FIXTURE_FETCH/)
 })
 
 test("hosted anime details use cached episode artwork and claim title-only previews", async () => {

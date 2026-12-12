@@ -56,6 +56,7 @@ type AniMedia = {
   isAdult?: boolean
   startDate?: DateParts
   studios?: { nodes: { name: string }[] }
+  nextAiringEpisode?: { episode?: number }
 }
 type AniPage = { media: AniMedia[]; pageInfo: { hasNextPage?: unknown } }
 type AniAiring = { airingAt: number; episode: number; media: AniMedia }
@@ -302,6 +303,19 @@ type AniDetail = AniMedia & {
   externalLinks?: { url?: unknown; type?: string; isDisabled?: boolean }[]
 }
 
+function validEpisodeCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+function airedEpisodeCount(media: Pick<AniMedia, "status" | "episodes" | "nextAiringEpisode">): number | undefined {
+  if (media.status === "FINISHED") return validEpisodeCount(media.episodes) ? media.episodes : undefined
+  if (media.status !== "RELEASING") return undefined
+  const next = media.nextAiringEpisode?.episode
+  if (!validEpisodeCount(next) || next < 1) return undefined
+  const aired = next - 1
+  return validEpisodeCount(media.episodes) ? Math.min(aired, media.episodes) : aired
+}
+
 async function malDetail(malId: number, id: number): Promise<AnimeDetail | null> {
   let media: MalMedia
   try {
@@ -316,6 +330,7 @@ async function malDetail(malId: number, id: number): Promise<AnimeDetail | null>
   ])
   return {
     ...fromMal(media, id),
+    ...(media.status === "Finished Airing" && validEpisodeCount(media.episodes) ? { airedEpisodeCount: media.episodes } : {}),
     publisherLinks: publisherLinks(media.streaming, id),
     characters: characters.status === "fulfilled" ? characters.value.data.slice(0, 16).map(({ role, character }) => ({
       id: character.mal_id, role, name: character.name, image: malImage(character.images),
@@ -340,14 +355,17 @@ export function getAnime(id: number): Promise<AnimeDetail | null> {
       const { Media } = await graph<{ Media: AniDetail }>(`query ($id:Int) {
         Media(id:$id type:ANIME isAdult:false) {
           ${fields}
+          nextAiringEpisode { episode }
           externalLinks { url type isDisabled }
           characters(page:1 perPage:16 sort:ROLE) { edges { role node { id name { full } image { large } } } }
           relations { nodes {${fields} type isAdult} }
           recommendations(page:1 perPage:12 sort:RATING_DESC) { nodes { mediaRecommendation {${fields} isAdult} } }
         }
       }`, { id })
+      const airedCount = airedEpisodeCount(Media)
       return {
         ...normalize(Media),
+        ...(airedCount !== undefined ? { airedEpisodeCount: airedCount } : {}),
         publisherLinks: publisherLinks(Media.externalLinks?.filter(link => link?.type === "STREAMING" && !link.isDisabled), id),
         characters: Media.characters.edges.map(({ role, node }) => ({ id: node.id, role, name: node.name.full, image: publicImage(node.image?.large) })),
         related: Media.relations.nodes.filter(node => node.type === "ANIME" && !node.isAdult).map(normalize),

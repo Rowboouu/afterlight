@@ -2,10 +2,10 @@
 
 import Image from 'next/image'
 import Link from 'next/link'
-import { Suspense, use, useState } from 'react'
+import { Suspense, use, useEffect, useMemo, useState } from 'react'
 import { Play, Star } from 'lucide-react'
-import type { AnimeDetail, EpisodePreview as EpisodePreviewData } from '@/lib/contracts'
-import { preloadWatch, rememberWatchEpisodes } from '@/lib/watch-episodes'
+import type { AnimeDetail, EpisodeGrid, EpisodePreview as EpisodePreviewData } from '@/lib/contracts'
+import { loadEpisodeAvailability, preloadWatch, rememberWatchEpisodes } from '@/lib/watch-episodes'
 import { CatalogPager } from './catalog-pager'
 import { LibraryQuickActions } from './library-quick-actions'
 import { PublisherLinks } from '@/components/playback/PublisherLinks'
@@ -15,7 +15,7 @@ import { scoreOf, titleOf, yearOf } from './catalog'
 const episodeLoading = <p className="catalog-state" role="status" aria-busy="true">Loading episodes…</p>
 
 type EpisodePreviews = Record<number, EpisodePreviewData>
-type EpisodeGridData = { list: number[] | null; cachedPreviews?: EpisodePreviews }
+type EpisodeGridData = EpisodeGrid & { cachedPreviews?: EpisodePreviews }
 const episodesPerPage = 24
 
 function EpisodeArtwork({ images, directImages }: {
@@ -50,27 +50,39 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
   officialArtwork: Record<number, string>
   artwork?: string
 }) {
-  const { list: initial, cachedPreviews } = use(episodeGrid)
-  const [retried, setRetried] = useState<number[] | null | undefined>()
-  const [pending, setPending] = useState(false)
+  const { list: initial, knownSources: initialKnown, cachedPreviews } = use(episodeGrid)
+  const [discovered, setDiscovered] = useState<number[]>()
+  const [failed, setFailed] = useState(false)
+  const [pending, setPending] = useState(true)
+  const [attempt, setAttempt] = useState(0)
   const [savedPage, setPage] = useNavigationEntryState(`episode-range-${animeId}`, 0)
-  const list = retried === undefined ? initial : retried
+  const list = useMemo(() => [...new Set([...initial, ...(discovered ?? [])])].sort((a, b) => a - b), [initial, discovered])
+  const known = useMemo(() => new Set([...initialKnown, ...(discovered ?? [])]), [initialKnown, discovered])
 
-  async function retry() {
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    const timer = window.setTimeout(() => {
+      void loadEpisodeAvailability(animeId, signal, attempt > 0).then(episodes => {
+        if (!signal.aborted) setDiscovered(episodes)
+      }).catch(() => {
+        if (!signal.aborted) setFailed(true)
+      }).finally(() => {
+        if (!signal.aborted) setPending(false)
+      })
+    }, 0)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [animeId, attempt])
+
+  function retry() {
+    setFailed(false)
     setPending(true)
-    try {
-      const response = await fetch(`/api/store/episodes?animeId=${animeId}`)
-      if (!response.ok) throw new Error('Episodes unavailable')
-      const data = await response.json()
-      setRetried(data.episodes)
-      setPage(0)
-    } catch { setRetried(null) }
-    finally { setPending(false) }
+    setAttempt(value => value + 1)
   }
 
-  if (pending) return episodeLoading
-  if (!list) return <div className="catalog-state" role="alert">Episodes could not be loaded. <button type="button" className="catalog-button catalog-detail-control" onClick={retry}>Retry</button></div>
-  if (!list.length) return <div className="catalog-state">No playable episodes found. <Link href="/settings#sources">Add a source in Settings</Link>.</div>
+  if (!list.length) return <div className="catalog-state" role={failed ? 'alert' : 'status'}>
+    {pending ? 'Checking available episodes…' : failed ? <>Episodes could not be checked. <button type="button" className="catalog-button catalog-detail-control" onClick={retry}>Retry</button></> : <>No episode numbers are listed yet. <button type="button" className="catalog-button catalog-detail-control" onClick={retry}>Check sources</button> <Link href="/settings#sources">Manage sources</Link></>}
+  </div>
   const pageCount = Math.ceil(list.length / episodesPerPage)
   const lastPage = pageCount - 1
   const page = Math.min(savedPage, lastPage)
@@ -87,14 +99,16 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
           <div className="relative isolate aspect-video overflow-hidden bg-linear-to-br from-neutral-800 to-neutral-950">
             {previews ? <Suspense fallback={fallback}><LiveEpisodePreview episode={episode} previews={previews} official={officialArtwork[episode]} artwork={artwork} /></Suspense>
               : <EpisodePreview episode={episode} preview={cachedPreviews?.[episode]} official={officialArtwork[episode]} artwork={artwork} direct />}
-            <span className="pointer-events-none absolute inset-0 z-20 grid place-items-center" aria-hidden="true">
+            {known.has(episode) ? <span className="pointer-events-none absolute inset-0 z-20 grid place-items-center" aria-hidden="true">
               <span className="grid size-9 place-items-center rounded-full bg-black/65 text-white ring-1 ring-white/40 transition-colors group-hover:bg-[var(--accent)] group-hover:text-[var(--accent-foreground)] sm:size-11"><Play size={17} fill="currentColor" /></span>
-            </span>
+            </span> : <span className="absolute bottom-2 left-2 z-20 rounded bg-black/75 px-2 py-1 text-xs text-white">Source unconfirmed</span>}
           </div>
           <span className="block px-3 py-2 text-sm font-semibold">Episode {episode}</span>
         </Link>
       })}
     </div>
+    {pending && <p className="catalog-state" role="status" aria-busy="true">Checking for more available episodes…</p>}
+    {failed && <p className="catalog-state" role="alert">Episode availability could not be refreshed. <button type="button" className="catalog-button catalog-detail-control" onClick={retry}>Retry</button></p>}
     {pageCount > 1 && <CatalogPager label="Episode pages" pageLabel="Episode range" page={page} firstPage={0} lastPage={lastPage} onChange={setPage}
       options={Array.from({ length: pageCount }, (_, index) => {
         const start = index * episodesPerPage

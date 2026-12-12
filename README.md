@@ -116,6 +116,8 @@ Choose another local time with `-DailyTime 'HH:mm'`. The task runs as your logge
 
 Home reads Sub and Dub counts from SQLite in local mode and from Supabase in hosted mode. A successful series lookup counts distinct episodes with validated Sub or Dub links and saves those counts separately under the MyAnimeList ID. Checked counts take priority on Home. If the feed counts change after a title was checked, the details page refreshes its episode list when opened. Watching can still use a recent cached list during a refresh. The expected episode total comes from the catalog.
 
+The details and watch pages build their initial episode lists from saved counts and cached or configured sources. When those yield no episodes, the pages show the catalog’s known aired episodes with their sources unconfirmed. Provider checks run in the background and update the list as results arrive.
+
 ### Add a provider
 
 Implement `VideoProvider` from `src/server/providers/types.ts` and register it in `src/server/providers/index.ts`. Providers identify matching anime, enumerate available episodes, resolve ordered sources, and report health. Return `Source` records from `src/lib/contracts.ts` with a stable ID, provider ID, label, URL, and media type. Quality, audio language, subtitles, and optional time segments use the same contract for every provider. Ranges are seconds from the start of the episode. Use an opaque same-origin URL for local media or an authorized browser-playable URL for remote media. Contain secrets in server-side configuration.

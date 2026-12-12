@@ -33,6 +33,38 @@ export function matchesYouTubePlaylist(title: string, aliases: readonly string[]
   return normalized.length > 0 && aliases.some((alias) => normalizeTitle(alias) === normalized)
 }
 
+const splitSeasonTitle = /^(.+) season (\d+) part 2$/
+type SplitSeason = { season: number; offset: number; count: number; series: string[]; playlistAliases: string[] }
+type Installment = { titles: readonly string[]; episodes?: number }
+
+export function youtubeSplitSeason(installment: Installment, related: readonly Installment[]): SplitSeason | undefined {
+  const count = installment.episodes
+  if (!count || !Number.isSafeInteger(count) || count < 1) return undefined
+  const matches = installment.titles.flatMap(title => {
+    const match = splitSeasonTitle.exec(normalizeTitle(title))
+    return match ? [{ name: match[1], season: Number(match[2]) }] : []
+  })
+  const season = matches[0]?.season
+  if (!season || matches.some(match => match.season !== season)) return undefined
+  const series = [...new Set(matches.map(match => match.name))]
+  const seasonTitles = series.map(name => `${name} season ${season}`)
+  const previousTitles = new Set(seasonTitles.flatMap(title => [title, `${title} part 1`]))
+  const preceding = related.filter(item => item.titles.some(title => previousTitles.has(normalizeTitle(title))))
+  const offset = preceding[0]?.episodes
+  if (preceding.length !== 1 || !offset || !Number.isSafeInteger(offset) || offset < 1) return undefined
+  return { season, offset, count, series, playlistAliases: [...series, ...seasonTitles] }
+}
+
+export function youtubeSplitEpisodeNumber(title: string, split: SplitSeason): number | undefined {
+  if (!youtubeEpisodeNumber(title)) return undefined
+  const normalized = title.normalize('NFKC')
+  const entries = [...normalized.matchAll(/\bS(\d{1,2})E(\d{1,4})\b/gi)]
+  const prefix = normalized.split(/\b(?:episode|ep\.?)\s*#?\s*\d+\b/i)[0]
+  if (entries.length !== 1 || Number(entries[0][1]) !== split.season || !matchesYouTubePlaylist(prefix, split.series)) return undefined
+  const number = Number(entries[0][2]) - split.offset
+  return number >= 1 && number <= split.count ? number : undefined
+}
+
 export function youtubeEpisodeNumber(title: string): number | undefined {
   const normalized = title.normalize('NFKC')
   if (/\b(?:trailer|teaser|preview|clip|highlight|compilation|recap)\b|預告|预告|合集|片段/i.test(normalized)) return undefined
