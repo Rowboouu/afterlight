@@ -691,7 +691,15 @@ test("admin invitations onboard a new account without granting a session before 
   assert.equal((await fetch(base + "/api/profile", { headers: { Cookie: onboardingCookies } })).status, 401)
   const onboardingPage = await fetch(base + "/onboarding", { headers: { Cookie: onboardingCookies } })
   assert.equal(onboardingPage.status, 200)
-  assert.match(await onboardingPage.text(), /<input\b(?=[^>]*\bvalue="new-member@example\.test")(?=[^>]*\breadonly\b)[^>]*>/i)
+  const onboardingHtml = await onboardingPage.text()
+  assert.match(onboardingHtml, /<input\b(?=[^>]*\bvalue="new-member@example\.test")(?=[^>]*\breadonly\b)[^>]*>/i)
+  const avatarRadios = [...onboardingHtml.matchAll(/<input\b[^>]*>/gi)]
+    .map(([tag]) => tag)
+    .filter(tag => /\btype="radio"/i.test(tag) && /\bname="avatarId"/i.test(tag))
+  assert.ok(avatarRadios.some(tag => /\bvalue=""/i.test(tag) && /\bchecked(?:\s|=|$)/i.test(tag)),
+    "the empty avatar choice should be selected by default")
+  assert.ok(avatarRadios.some(tag => /\bvalue="frieren"/i.test(tag)), "the avatar picker should use native radio inputs")
+  assert.match(onboardingHtml, /src="\/avatars\/frieren\.webp"/)
 
   const finish = (confirmPassword, password = "permanent-fixture-password") => fetch(base + "/auth/onboarding", {
     method: "POST", redirect: "manual", headers: { Origin: base, Cookie: onboardingCookies },
@@ -968,6 +976,7 @@ test("hosted profile updates save only the allowed avatar to the signed-in accou
   assert.deepEqual(await getProfile(makeCookie(otherToken)), { profile: { avatarId: "frieren" }, email: "friend@example.test" })
   const page = await fetch(base + "/profile", { headers: { Cookie: cookie + "; afterlight-avatar=hitagi" } })
   const profilePage = await page.text()
+  assert.match(profilePage, /<input\b(?=[^>]*\btype="radio")(?=[^>]*\bname="avatar")/i)
   assert.match(profilePage, /<img[^>]+src="\/avatars\/hitagi\.webp"/)
   const reset = await update({ avatarId: null })
   assert.equal(reset.status, 200)

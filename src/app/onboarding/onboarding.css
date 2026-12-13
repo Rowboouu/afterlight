@@ -1,0 +1,96 @@
+.onboarding-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 18px;
+  row-gap: 12px;
+  margin-top: 22px;
+}
+
+.auth-page .onboarding-card {
+  width: min(100%, 780px);
+  box-sizing: border-box;
+}
+
+.onboarding-form .onboarding-field {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.onboarding-form .onboarding-field input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.onboarding-avatar {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.onboarding-avatar legend {
+  margin-bottom: 9px;
+  padding: 0;
+  font-size: .83rem;
+  font-weight: 700;
+}
+
+.onboarding-avatar .avatar-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.onboarding-avatar .avatar-choice {
+  gap: 6px;
+  padding: 8px 5px;
+}
+
+.onboarding-avatar .avatar-art {
+  width: 52px;
+  height: 52px;
+}
+
+.onboarding-avatar .avatar-label {
+  font-size: 10px;
+}
+
+.onboarding-form input[type='radio'] {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.onboarding-form button {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 600px) {
+  .onboarding-page {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .onboarding-page .onboarding-card {
+    padding: clamp(16px, 5vw, 32px);
+  }
+
+  .onboarding-form {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+  }
+
+  .onboarding-avatar .avatar-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 380px) {
+  .onboarding-avatar .avatar-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

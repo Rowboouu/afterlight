@@ -2,9 +2,8 @@
 
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import Image from 'next/image';
-import { CircleUserRound } from 'lucide-react';
-import { profileAvatars, type AvatarId, type Profile as ProfileData } from '@/lib/profile';
+import AvatarPicker from '@/components/profile/AvatarPicker';
+import { type AvatarId, type Profile as ProfileData } from '@/lib/profile';
 import './profile.css';
 
 export default function Profile({ profile }: { profile: ProfileData }) {
@@ -38,18 +37,7 @@ export default function Profile({ profile }: { profile: ProfileData }) {
     <form onSubmit={save}>
       <fieldset className="profile-avatar-section" disabled={saving}>
         <legend>Choose an avatar</legend>
-        <div className="avatar-grid" role="radiogroup" aria-label="Profile avatar">
-          <label className="avatar-choice">
-            <input type="radio" name="avatar" value="default" checked={avatarId === null} onChange={() => setAvatarId(null)} />
-            <span className="avatar-art avatar-placeholder" aria-hidden="true"><CircleUserRound size={36} /></span>
-            <span className="avatar-label">Default</span>
-          </label>
-          {profileAvatars.map((avatar) => <label className="avatar-choice" key={avatar.id}>
-            <input type="radio" name="avatar" value={avatar.id} checked={avatarId === avatar.id} onChange={() => setAvatarId(avatar.id)} />
-            <span className="avatar-art"><Image src={avatar.src} alt="" width={74} height={74} unoptimized /></span>
-            <span className="avatar-label">{avatar.label}</span>
-          </label>)}
-        </div>
+        <AvatarPicker name="avatar" value={avatarId} emptyValue="default" onChange={setAvatarId} />
       </fieldset>
       {(changed || error || notice) && <div className="form-actions profile-actions">
         {error || notice ? <p className="profile-status" role={error ? 'alert' : 'status'}>{error || notice}</p> : null}

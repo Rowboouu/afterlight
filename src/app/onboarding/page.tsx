@@ -1,9 +1,10 @@
 import { notFound, redirect } from 'next/navigation';
 import { minimumPasswordLength } from '@/lib/login';
-import { profileAvatars } from '@/lib/profile';
+import AvatarPicker from '@/components/profile/AvatarPicker';
 import { getHostedOnboarding } from '@/server/hosted/invitations';
 import { hostedMode } from '@/server/hosted/config';
 import '../sign-in/sign-in.css';
+import './onboarding.css';
 
 export const metadata = { title: 'Finish setting up | Afterlight', description: 'Create your Afterlight profile.' };
 
@@ -24,17 +25,17 @@ export default async function OnboardingPage({ searchParams }: { searchParams: P
   if (!onboarding) redirect('/sign-in?error=invitation');
   const { error } = await searchParams;
   const message = error && Object.hasOwn(messages, error) ? messages[error] : null;
-  return <main className="auth-page">
-    <section className="auth-card" aria-labelledby="onboarding-title">
+  return <main className="auth-page onboarding-page">
+    <section className="auth-card onboarding-card" aria-labelledby="onboarding-title">
       <p className="auth-eyebrow">You’re invited</p><h1 id="onboarding-title">Create your account</h1>
       <p className="auth-copy">Finish setting up your Afterlight profile.</p>
       {message ? <p className="auth-error" role="alert">{message}</p> : null}
-      <form className="auth-form" action="/auth/onboarding" method="post">
-        <label htmlFor="email">Email address</label><input id="email" type="email" value={onboarding.email} readOnly />
-        <label htmlFor="username">Username</label><input id="username" name="username" type="text" autoComplete="username" pattern="[A-Za-z0-9_]{3,30}" minLength={3} maxLength={30} required />
-        <label htmlFor="avatarId">Profile avatar</label><select id="avatarId" name="avatarId" defaultValue=""><option value="">Choose an avatar (optional)</option>{profileAvatars.map(avatar => <option key={avatar.id} value={avatar.id}>{avatar.label}</option>)}</select>
-        <label htmlFor="password">Password</label><input id="password" name="password" type="password" autoComplete="new-password" minLength={minimumPasswordLength} maxLength={72} required />
-        <label htmlFor="confirmPassword">Confirm password</label><input id="confirmPassword" name="confirmPassword" type="password" autoComplete="new-password" minLength={minimumPasswordLength} maxLength={72} required />
+      <form className="auth-form onboarding-form" action="/auth/onboarding" method="post">
+        <div className="onboarding-field"><label htmlFor="email">Email address</label><input id="email" type="email" value={onboarding.email} readOnly /></div>
+        <div className="onboarding-field"><label htmlFor="username">Username</label><input id="username" name="username" type="text" autoComplete="username" pattern="[A-Za-z0-9_]{3,30}" minLength={3} maxLength={30} required /></div>
+        <fieldset className="onboarding-avatar"><legend>Profile avatar</legend><AvatarPicker name="avatarId" /></fieldset>
+        <div className="onboarding-field"><label htmlFor="password">Password</label><input id="password" name="password" type="password" autoComplete="new-password" minLength={minimumPasswordLength} maxLength={72} required /></div>
+        <div className="onboarding-field"><label htmlFor="confirmPassword">Confirm password</label><input id="confirmPassword" name="confirmPassword" type="password" autoComplete="new-password" minLength={minimumPasswordLength} maxLength={72} required /></div>
         <button type="submit">Create account</button>
       </form>
     </section>
