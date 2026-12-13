@@ -156,7 +156,7 @@ AFTERLIGHT_STREAM_HOSTS=media.example
 - `GET` and `PUT /api/store/library`, `GET` and `DELETE /api/store/history`
 - `GET /api/store/progress?animeId=…&episode=…`, `PUT /api/store/progress`
 - `GET /api/store/library?tab=watchlist&page=1` for paginated library reads. Tabs include `watchlist`, `favorites`, and `history`. Use `status` to filter the watchlist and `pageSize` to set a size from 1 to 100.
-- `GET /api/store/watch?animeId=…&episode=…&stream=1` returns newline-delimited JSON. The first message contains settings, progress, and sources ready within the initial lookup budget. A pending result is followed by the final source list. The JSON watch endpoint also supports `includeEpisodes=0` and `deferAnivexa=1`.
+- `GET /api/store/watch?animeId=…&episode=…&stream=1` returns newline-delimited JSON. The first message contains settings, progress, and sources ready within the initial lookup budget. While the lookup is pending, new playable sources can arrive before the final source list. The JSON watch endpoint also supports `includeEpisodes=0` and `deferAnivexa=1`.
 - `GET /api/store/episodes?animeId=…`, `GET /api/store/sources?animeId=…&episode=…`. Add `provider=anivexa` to the sources request for the deferred sources and episode list.
 - `GET` and `PUT /api/store/settings`, `GET /api/store/providers`
 - In local mode, use `PUT` and `DELETE /api/store/providers` for custom sources, `POST /api/store/index` to scan files, and `GET /api/media/{opaqueId}` to play them.

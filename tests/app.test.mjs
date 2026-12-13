@@ -562,15 +562,16 @@ test("watch bundle returns the episode list and resolves only the selected episo
   assert.equal(await readFile(upstreamLog, "utf8"), log)
 })
 
-test("episode details refresh a stale SQLite match directly by saved series ID", async () => {
+test("a watch request refreshes a stale match when the selected episode is missing", async () => {
   const db = new DatabaseSync(join(scratch, "test.sqlite"))
   try {
     const staleTime = Date.now() - 6 * 60_000
     const episodes = [{ number: 2, sub: "https://megaplay.buzz/stream/s-2/333/sub" }]
     db.prepare("INSERT INTO anikoto_cache VALUES (?, ?, ?, ?, ?, ?)").run(5, 1, "1571", JSON.stringify(episodes), staleTime, staleTime)
     const before = await readFile(upstreamLog, "utf8")
-    const response = await req("/api/store/episodes?animeId=5")
-    assert.deepEqual((await response.json()).episodes, [2])
+    const response = await req("/api/store/sources?animeId=5&episode=1")
+    const { sources } = await response.json()
+    assert.ok(sources.some(source => source.url === "https://megaplay.buzz/stream/s-2/222/sub"))
     const read = db.prepare("SELECT checked_at FROM anikoto_cache WHERE anime_id = 5")
     for (let attempt = 0; attempt < 25 && read.get().checked_at === staleTime; attempt++) await delay(40)
     assert.ok(read.get().checked_at > staleTime)

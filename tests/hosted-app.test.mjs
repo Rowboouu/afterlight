@@ -201,8 +201,13 @@ before(async () => {
           { url: "https://outside.example/fixture.mp4" },
         ] });
       }
+      if (url.origin === "https://consumet.example" && url.pathname === "/anime/fixture/watch/progressive-episode") {
+        await new Promise(resolve => setTimeout(resolve, 850));
+        return Response.json({ sources: [{ url: "https://media.example/progressive.m3u8", isM3U8: true }] });
+      }
       if (url.origin === "https://hianime-wrapper.example" && url.pathname === "/api/v2/hianime/episode/sources") {
         const episodeId = url.searchParams.get("animeEpisodeId");
+        if (episodeId === "fixture-title?ep=3") await new Promise(resolve => setTimeout(resolve, 2200));
         return Response.json({ success: true, data: {
           anilistID: 64340,
           headers: episodeId === "fixture-title?ep=2" ? { Referer: "https://private.example" } : {},
@@ -301,9 +306,9 @@ before(async () => {
       SUPABASE_SECRET_KEY: "fixture-service-key",
       AFTERLIGHT_CONSUMET_ORIGIN: "https://consumet.example",
       AFTERLIGHT_CONSUMET_CATALOG: "fixture",
-      AFTERLIGHT_CONSUMET_EPISODES: '{"64340":{"1":"fixture-episode"}}',
+      AFTERLIGHT_CONSUMET_EPISODES: '{"64340":{"1":"fixture-episode","3":"progressive-episode"}}',
       AFTERLIGHT_HIANIME_ORIGIN: "https://hianime-wrapper.example",
-      AFTERLIGHT_HIANIME_EPISODES: '{"64340":{"1":"fixture-title?ep=1","2":"fixture-title?ep=2"}}',
+      AFTERLIGHT_HIANIME_EPISODES: '{"64340":{"1":"fixture-title?ep=1","2":"fixture-title?ep=2","3":"fixture-title?ep=3"}}',
       AFTERLIGHT_ANIVEXA_ORIGIN: "https://anivexa.example",
       AFTERLIGHT_ANIVEXA_MEDIA_HOSTS: "media.anivexa.example,flixcloud.cc",
       AFTERLIGHT_YOUTUBE_API_KEY: "youtube-fixture-key",
@@ -442,6 +447,20 @@ test("hosted playback merges AniKoto and compatible wrapper sources", async () =
   const blocked = await request(2)
   assert.equal(blocked.status, 200)
   assert.ok(!(await blocked.json()).sources.some(source => source.provider === "hianime"))
+})
+
+test("the watch stream publishes a ready source while another provider is pending", async () => {
+  const response = await fetch(base + "/api/store/watch?animeId=64340&episode=3&stream=1", {
+    headers: { Cookie: cookie }, signal: AbortSignal.timeout(8000),
+  })
+  assert.equal(response.status, 200)
+  const messages = (await response.text()).trim().split("\n").map(line => JSON.parse(line))
+  assert.equal(messages[0].type, "initial")
+  assert.deepEqual(messages[0].sources, [])
+  const interim = messages.find(message => message.type === "sources" && message.status === "pending")
+  assert.deepEqual(interim?.sources.map(source => source.provider), ["consumet"])
+  assert.equal(messages.at(-1).status, "ready")
+  assert.deepEqual(messages.at(-1).sources.map(source => source.provider), ["consumet", "hianime"])
 })
 
 test("YouTube publisher playlists expose only eligible official episodes", async () => {

@@ -79,6 +79,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    let unsubscribe = () => {};
     async function loadEpisode() {
       if (signal.aborted) return;
       setError('');
@@ -113,7 +114,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
           setError(data.status === 'unavailable' ? 'Some playback providers are temporarily unavailable.' : 'No playback source was found for this episode.');
         }
         if (data.status === 'pending') {
-          void request.completion.then(update => {
+          const receive: Parameters<typeof request.onSources>[0] = update => {
             if (signal.aborted) return;
             const current = sourcesRef.current[selectedRef.current];
             const viableCurrent = current && !failedSources.current.has(current.id);
@@ -129,12 +130,15 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
             const next = viableCurrent ? merged.indexOf(current) : merged.findIndex(item => !failedSources.current.has(item.id));
             selectSourceIndex(Math.max(0, next));
             if (next >= 0) setError('');
-            else if (!anivexaPendingRef.current) setError(update.status === 'empty' ? 'No playback source was found for this episode.' : 'Some playback providers are temporarily unavailable.');
-          }).catch(() => {
+            else if (update.status !== 'pending' && !anivexaPendingRef.current) setError(update.status === 'empty' ? 'No playback source was found for this episode.' : 'Some playback providers are temporarily unavailable.');
+          };
+          unsubscribe = request.onSources(receive);
+          void request.completion.then(receive).catch(() => {
             if (!signal.aborted && !anivexaPendingRef.current && !sourcesRef.current.some(item => !failedSources.current.has(item.id))) {
               setError('The remaining playback sources could not be loaded.');
             }
           }).finally(() => {
+            unsubscribe();
             if (!signal.aborted) {
               sourcesPendingRef.current = false;
               setSourcesPending(false);
@@ -149,7 +153,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
     }
     // A mount discarded before the next microtask does not start an upstream lookup.
     queueMicrotask(() => void loadEpisode());
-    return () => controller.abort();
+    return () => { controller.abort(); unsubscribe(); };
   }, [anime.id, episode, selectSourceIndex]);
 
   useEffect(() => {

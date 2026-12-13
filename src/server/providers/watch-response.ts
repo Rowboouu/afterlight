@@ -10,7 +10,8 @@ export function streamWatchSources(
   anivexaPending: boolean,
   signal: AbortSignal,
 ) {
-  const lookup = startSourceLookup({ id: animeId }, episode, "", { deferAnivexa: true })
+  let publish: (() => void) | undefined
+  const lookup = startSourceLookup({ id: animeId }, episode, "", { deferAnivexa: true, onSettled: () => publish?.() })
   const encoder = new TextEncoder()
   let cancelled = false
   const stream = new ReadableStream<Uint8Array>({
@@ -40,7 +41,18 @@ export function streamWatchSources(
         const send = (value: unknown) => controller.enqueue(encoder.encode(JSON.stringify(value) + "\n"))
         send({ type: "initial", ...first, settings, progress, anivexaPending, serverTime: Date.now() })
         if (first.status === "pending") {
+          let previousSources = JSON.stringify(first.sources)
+          publish = () => {
+            if (cancelled) return
+            const state = lookup.snapshot(settings.provider)
+            if (state.status !== "pending") return
+            const sources = JSON.stringify(state.sources)
+            if (sources === previousSources) return
+            previousSources = sources
+            send({ type: "sources", ...state })
+          }
           await lookup.settled
+          publish = undefined
           if (!cancelled) send({ type: "sources", ...lookup.snapshot(settings.provider) })
         }
       } catch (error) {

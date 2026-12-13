@@ -2,7 +2,11 @@ import type { Progress, Settings, Source, SourceAvailability } from "./contracts
 
 type SourceUpdate = { sources: Source[]; status: SourceAvailability }
 type WatchData = SourceUpdate & { settings: Settings; progress: Progress | null; anivexaPending: boolean; serverTime: number; receivedAt: number }
-type WatchRequest = { initial: Promise<WatchData>; completion: Promise<SourceUpdate> }
+type WatchRequest = {
+  initial: Promise<WatchData>
+  completion: Promise<SourceUpdate>
+  onSources: (listener: (update: SourceUpdate) => void) => () => void
+}
 type WatchMessage = ({ type: "initial" } & Omit<WatchData, "receivedAt">) | ({ type: "sources" } & SourceUpdate)
 
 export type DeferredWatchData = { sources: Source[]; episodes: number[] }
@@ -40,6 +44,8 @@ export async function loadEpisodeAvailability(animeId: number, signal: AbortSign
 
 function fetchWatch(animeId: number, episode: number, signal: AbortSignal): WatchRequest {
   const initial = Promise.withResolvers<WatchData>()
+  let latest: SourceUpdate | undefined
+  let listener: ((update: SourceUpdate) => void) | undefined
   const completion = (async () => {
     const query = new URLSearchParams({ animeId: String(animeId), episode: String(episode), stream: "1" })
     const response = await fetch(`/api/store/watch?${query}`, { signal })
@@ -57,7 +63,11 @@ function fetchWatch(animeId: number, episode: number, signal: AbortSignal): Watc
           if (message.type === "initial") {
             initial.resolve({ ...message, receivedAt: performance.now() })
             if (message.status !== "pending") return message
+          } else if (message.status === "pending") {
+            latest = message
+            listener?.(message)
           } else {
+            latest = undefined
             return message
           }
         }
@@ -68,7 +78,15 @@ function fetchWatch(animeId: number, episode: number, signal: AbortSignal): Watc
     }
   })()
   void completion.catch(initial.reject)
-  return { initial: initial.promise, completion }
+  return {
+    initial: initial.promise,
+    completion,
+    onSources(next) {
+      listener = next
+      if (latest) next(latest)
+      return () => { if (listener === next) listener = undefined }
+    },
+  }
 }
 
 export function preloadWatch(animeId: number, episode: number) {

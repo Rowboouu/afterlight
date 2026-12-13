@@ -263,7 +263,7 @@ function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined
   return request
 }
 
-async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<EpisodeData[] | undefined> {
+async function loadEpisodes(animeId: number, waitForRefresh = false, requestedEpisode?: number): Promise<EpisodeData[] | undefined> {
   const now = Date.now()
   const cached = cache.get(animeId)
   // Watch source lookups can use a fresh process-local result directly. Detail
@@ -275,7 +275,7 @@ async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<Ep
     read = Promise.resolve().then(async () => {
       const persisted = hostedMode() ? await getHostedEpisodeCache(animeId) : readAnikotoCache(animeId)
       const summaryChanged = Boolean(persisted && (hostedMode()
-        ? await hostedSummaryChangedSince(persisted.malId, persisted.checkedAt)
+        ? await hostedSummaryChangedSince(persisted.malId, persisted.checkedAt).catch(() => false)
         : anikotoSummaryChangedSince(persisted.malId, persisted.checkedAt)))
       return { persisted, summaryChanged }
     })
@@ -295,7 +295,7 @@ async function loadEpisodes(animeId: number, waitForRefresh = false): Promise<Ep
     return stored
   }
   const refresh = refreshEpisodes(animeId, persisted, stored)
-  if (waitForRefresh || !stored) return refresh
+  if (waitForRefresh || !stored || (requestedEpisode !== undefined && !stored.some(item => item.number === requestedEpisode))) return refresh
   if (hostedMode()) after(async () => { await refresh })
   return stored
 }
@@ -317,7 +317,7 @@ export async function anikotoEpisodes(animeId: number, waitForRefresh = false): 
 
 export async function anikotoSources(animeId: number, episode: number): Promise<Source[]> {
   if (!canLookupAnikoto(animeId) || !Number.isSafeInteger(episode) || episode < 1) return []
-  const entries = await loadEpisodes(animeId)
+  const entries = await loadEpisodes(animeId, false, episode)
   const entry = entries?.find(item => item.number === episode)
   if (!entry) return []
   return (['sub', 'dub'] as const).flatMap<Source>(audio => {

@@ -125,7 +125,7 @@ function mergeSources(lists: Source[][]): Source[] {
   return [...sources.values()]
 }
 
-export function startSourceLookup(anime: Pick<Item, "id">, episode: number, preference: string, options: { deferAnivexa?: boolean } = {}) {
+export function startSourceLookup(anime: Pick<Item, "id">, episode: number, preference: string, options: { deferAnivexa?: boolean; onSettled?: () => void } = {}) {
   const providers = enabledProviders().filter(provider => !(options.deferAnivexa && provider === anivexaProvider))
   const found = new Map<string, Source[]>()
   const pending = new Set(providers.map(provider => provider.id))
@@ -140,6 +140,7 @@ export function startSourceLookup(anime: Pick<Item, "id">, episode: number, pref
       failed.add(provider.id)
     } finally {
       pending.delete(provider.id)
+      options.onSettled?.()
     }
   }))
   const snapshot = (preferred = preference) => {
