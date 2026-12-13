@@ -52,7 +52,7 @@ export function PasswordForm({ email, recovery }: { email: string; recovery: boo
       <input type="hidden" name="intent" value="password" />
       {recovery ? <input type="hidden" name="recovery" value="1" /> : null}
       <input type="text" autoComplete="username" value={email} hidden readOnly />
-      <div className="settings-fields">
+      <div className="settings-fields mb-2">
         <label>
           New password
           <input name="password" type="password" autoComplete="new-password" aria-describedby="new-password-checklist"

@@ -3,8 +3,8 @@
 import Image from "next/image"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { useEffect, useSyncExternalStore } from "react"
-import { Bookmark, CircleUserRound, Compass, House, Search, Settings } from "lucide-react"
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
+import { Bookmark, CircleUserRound, Compass, House, LogOut, Search, Settings } from "lucide-react"
 import { profileAvatars, type AvatarId } from "@/lib/profile"
 import { applyTheme, isLightTheme, restoreAccountTheme, subscribeEffectiveTheme } from "@/lib/theme"
 import brandIcon from "../../public/afterlight.png"
@@ -17,9 +17,51 @@ const destinations = [
   { href: "/library", label: "My library", icon: Bookmark },
 ]
 
+function ProfileMenu({ avatarId, current }: { avatarId: AvatarId | null; current: boolean }) {
+  const avatar = profileAvatars.find(option => option.id === avatarId)
+  const id = useId()
+  const root = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  const itemClass = "flex min-h-10 w-full items-center gap-2.5 rounded-md px-3 py-2 text-left hover:bg-[var(--background)] focus-visible:outline-offset-[-2px]"
+
+  useEffect(() => {
+    if (!open) return
+    function dismiss(event: PointerEvent) {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false)
+    }
+    document.addEventListener("pointerdown", dismiss)
+    return () => document.removeEventListener("pointerdown", dismiss)
+  }, [open])
+
+  return <div ref={root} className="relative" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+  }} onKeyDown={event => {
+    if (!open || event.key !== "Escape") return
+    event.preventDefault()
+    setOpen(false)
+    trigger.current?.focus()
+  }}>
+    <button ref={trigger} className="header-action" type="button" aria-label="Profile" aria-expanded={open}
+      aria-controls={id} onClick={() => setOpen(value => !value)}>
+      {avatar ? <Image src={avatar.src} width={26} height={26} className="size-[26px] rounded-full object-cover" alt="" unoptimized /> : <CircleUserRound size={20} aria-hidden="true" />}
+    </button>
+    <div id={id} hidden={!open}
+      className="absolute right-0 top-full mt-2 w-44 rounded-lg border border-[var(--border)] bg-[var(--panel)] p-1 text-sm font-medium text-[var(--foreground)] shadow-xl">
+      <Link className={itemClass} href="/profile" aria-current={current ? "page" : undefined} onClick={() => setOpen(false)}>
+        <CircleUserRound size={17} aria-hidden="true" /> Profile Settings
+      </Link>
+      <form action="/auth/sign-out" method="post">
+        <button type="submit" className={itemClass}>
+          <LogOut size={17} aria-hidden="true" /> Sign Out
+        </button>
+      </form>
+    </div>
+  </div>
+}
+
 export function Navigation({ hosted, avatarId }: { hosted: boolean; avatarId: AvatarId | null }) {
   const pathname = usePathname()
-  const avatar = profileAvatars.find(option => option.id === avatarId)
   const authPage = pathname === "/sign-in" || pathname === "/forgot-password"
   const light = useSyncExternalStore(subscribeEffectiveTheme, isLightTheme, () => false)
 
@@ -63,9 +105,7 @@ export function Navigation({ hosted, avatarId }: { hosted: boolean; avatarId: Av
         <Link className="header-action header-action--search" href="/discover" aria-label="Search anime"><Search size={21} /></Link>
         <Link className="header-action" href="/settings" aria-label="Settings" aria-current={pathname === "/settings" ? "page" : undefined}><Settings size={20} /></Link>
         {hosted && !authPage && (
-          <Link className="header-action" href="/profile" aria-label="Profile" aria-current={pathname === "/profile" ? "page" : undefined}>
-            {avatar ? <Image src={avatar.src} width={26} height={26} className="size-[26px] rounded-full object-cover" alt="" unoptimized /> : <CircleUserRound size={20} aria-hidden="true" />}
-          </Link>
+          <ProfileMenu key={pathname} avatarId={avatarId} current={pathname === "/profile"} />
         )}
       </div>
     </header>

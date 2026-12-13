@@ -998,6 +998,10 @@ test("hosted profile updates save only the allowed avatar to the signed-in accou
   const profilePage = await page.text()
   assert.match(profilePage, /<input\b(?=[^>]*\btype="radio")(?=[^>]*\bname="avatar")/i)
   assert.match(profilePage, /<img[^>]+src="\/avatars\/hitagi\.webp"/)
+  const header = profilePage.match(/<header class="site-header">([\s\S]*?)<\/header>/)?.[1] ?? ""
+  assert.match(header, /<button\b(?=[^>]*aria-label="Profile")(?=[^>]*aria-expanded="false")/)
+  assert.match(header, /<a\b[^>]*href="\/profile"[^>]*>[\s\S]*?Profile Settings<\/a>/)
+  assert.match(header, /<form\b(?=[^>]*action="\/auth\/sign-out")(?=[^>]*method="post")[^>]*>[\s\S]*?Sign Out<\/button><\/form>/i)
   const reset = await update({ avatarId: null })
   assert.equal(reset.status, 200)
   const resetCookie = reset.headers.getSetCookie().find(value => value.startsWith("afterlight-avatar=;"))
