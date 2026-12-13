@@ -20,7 +20,7 @@ export async function proxy(request: NextRequest) {
   }
   if (!hostedMode()) return forward()
   const origin = hostedOrigin(request)
-  const isAuthPath = pathname === "/sign-in" || pathname === "/forgot-password" || pathname.startsWith("/auth/")
+  const isAuthPath = pathname === "/sign-in" || pathname === "/forgot-password" || pathname === "/onboarding" || pathname.startsWith("/auth/")
   const config = supabaseConfig()
   if (!config) {
     if (isApi) return NextResponse.json({ error: "Hosted authentication is not configured." }, { status: 503, headers: { "Cache-Control": "no-store" } })
@@ -44,8 +44,13 @@ export async function proxy(request: NextRequest) {
       },
     },
   })
-  const { data, error } = await supabase.auth.getClaims()
-  if (!data?.claims.sub || error) {
+  // A signed token can outlive its session. Check the live session before
+  // redirecting away from sign-in.
+  const { data, error } = pathname === "/sign-in"
+    ? await supabase.auth.getUser()
+    : await supabase.auth.getClaims()
+  const hasUser = data && ("user" in data ? data.user?.id : data.claims.sub)
+  if (!hasUser || error) {
     if (isApi) return NextResponse.json({ error: "Authentication required." }, { status: 401, headers: { "Cache-Control": "no-store" } })
     if (!isAuthPath) {
       const target = new URL("/sign-in", origin)

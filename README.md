@@ -36,13 +36,33 @@ The database defaults to `data/anime.sqlite`. To set a different location, copy 
    ```
 
 2. Import the repository into a personal Vercel project using the Next.js preset and Node.js 24. Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and the server-only `SUPABASE_SECRET_KEY` for the environment you deploy. Vercel automatically selects hosted mode. To test hosted mode on a PC, set `AFTERLIGHT_MODE=hosted` and the same Supabase variables in `.env.local`.
-3. In Supabase Authentication, keep email sign-in enabled, disable public sign-ups, and add the invited email addresses as confirmed users under **Users**. Keep **Site URL** set to your production origin. Users can sign in with a username or email plus a password. An existing user can set a password from **Profile → Password** while signed in, or use **Forgot password?** to get a setup link. [Password sign-in](https://supabase.com/docs/guides/auth/passwords)
+3. In Supabase Authentication, keep email sign-in enabled, disable public sign-ups, and create your first confirmed account under **Users**. Keep **Site URL** set to your production origin. Users can sign in with a username or email plus a password. Existing users can change their password from **Profile → Password** or request a recovery link through **Forgot password?**. [Password sign-in](https://supabase.com/docs/guides/auth/passwords)
 
    For password recovery, use the **Reset Password** template with `{{ .ConfirmationURL }}`. Add your production origin followed by `/auth/callback?next=%2Faccount%2Fsecurity%3Frecovery%3D1` to **Redirect URLs**. For local recovery, add the same callback on your local origin or use `http://127.0.0.1:3000/**` if that's the address you open. Open the link in the browser that requested it. Ordinary password sign-in works locally in hosted mode without an email redirect. Supabase's default mail service delivers only to project team addresses, so configure custom SMTP for recovery emails to friends. [Redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls) · [Custom SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
 
 For an existing deployment, apply pending migrations with `pnpm.cmd supabase db push --remote` before deploying the matching code. New hosted accounts start with empty libraries. Local media folders, custom streaming sources, and personal data saved in SQLite are available in local mode.
 
 The library reads and ordered progress saves require the hosted library-query and account-data migrations. Account-data constraints apply to writes while retaining older rows. Opening the local SQLite database applies the progress revision column automatically.
+
+### Invite people from Settings
+
+Apply the account-invitations migration. To grant the first administrator role, copy your account's UUID from **Supabase → Authentication → Users**, then run this in the Supabase SQL Editor with your UUID. [Supabase user metadata](https://supabase.com/docs/guides/auth/managing-user-data)
+
+```sql
+update auth.users
+set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb)
+  || '{"afterlight_role":"admin"}'::jsonb
+where id = 'YOUR_AUTH_USER_ID'::uuid;
+```
+
+#### Set up invitation delivery in n8n
+
+1. Add a **Webhook** node using **POST** and **Header Auth**. Set the header name to `Authorization` and its value to `Bearer <shared-secret>`. Set **Respond** to **Using 'Respond to Webhook' node**. [Webhook configuration](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook/)
+2. Connect a **Gmail → Message → Send** node with the sender mailbox credential and **Email Type** set to **Text**. Map **To** to `{{ $json.body.to }}`, **Subject** to `{{ $json.body.subject }}`, and **Message** to `{{ $json.body.text }}`. Afterlight sends these as JSON strings. The `text` field contains the email address, sign-in link, and 24-hour temporary password. Use **Stop Workflow** on Gmail errors. [Gmail Send operation](https://docs.n8n.io/integrations/builtin/app-nodes/n8n-nodes-base.gmail/message-operations/#send-a-message)
+3. After Gmail, add **Respond to Webhook** with **Respond With → No Data** and **Response Code → 204**. Afterlight marks the invite as sent only when it receives `204` within 10 seconds. Turn off saving successful, failed, and manual executions and execution progress for this workflow. Use dummy payloads in manual tests. [Webhook response settings](https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.respondtowebhook/) · [Workflow settings](https://docs.n8n.io/workflows/settings/)
+4. Publish the workflow. Set `AFTERLIGHT_INVITE_WEBHOOK_URL` to the production HTTPS webhook URL and `AFTERLIGHT_INVITE_WEBHOOK_SECRET` to the shared secret in Vercel or `.env.local` for local hosted testing. Use the secret value without the `Bearer ` prefix. The Vercel deployment must be able to reach your n8n instance. Password recovery uses the SMTP configuration in Supabase.
+
+Open **Afterlight → Settings → Invitations** and enter the invitee's email. The invitee signs in with their email and temporary password, then chooses a username, optional avatar, and permanent password. Afterlight creates their account when setup succeeds and the temporary password can no longer be used. If the setup session expires first, they can sign in again while the invitation is valid.
 
 ### Hosted authentication security
 

@@ -55,7 +55,7 @@ export function Navigation({ hosted, avatarId }: { hosted: boolean; avatarId: Av
             style={{ maskImage: `url("${dayIcon.src}")`, aspectRatio: dayIcon.width / dayIcon.height }} />
         </button>
         <Link className="brand" href="/" aria-label="Afterlight home">
-          <Image src={brandWordmark} className="brand-wordmark" alt="" unoptimized />
+          <Image src={brandWordmark} className="brand-wordmark" alt="" loading="eager" unoptimized />
         </Link>
       </div>
       <nav className="primary-nav" aria-label="Main navigation">{links}</nav>

@@ -14,7 +14,7 @@ export async function GET(request: NextRequest) {
   if (!config) return NextResponse.redirect(new URL("/sign-in?error=configuration", origin))
   const code = request.nextUrl.searchParams.get("code")
   if (!code) return NextResponse.redirect(fail)
-  const { client, response } = redirectWithAuth(request, target, config, 307)
+  const { client, response } = redirectWithAuth(request, target, config, { status: 307 })
   const { data, error } = await client.auth.exchangeCodeForSession(code)
   if (error || !data.user) return NextResponse.redirect(fail)
   setProfileAvatarCookie(response, data.user, origin)

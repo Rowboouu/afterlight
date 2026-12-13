@@ -24,8 +24,8 @@ export default async function ForgotPasswordPage({ searchParams }: Props) {
         <Link className="brand" href="/" aria-label="Afterlight home"><span className="brand-mark" aria-hidden="true"><span /></span>Afterlight</Link>
         <p className="auth-eyebrow">Account recovery</p>
         <h1 id="forgot-password-title">Reset your password</h1>
-        <p className="auth-copy">Enter the email address on your account. If an account matches, we&apos;ll send a recovery link.</p>
-        {params.sent === "1" ? <p className="auth-notice" role="status">If an account matches that email, a password reset link is on its way.</p> : null}
+        <p className="auth-copy">Enter the email address on your account to request a recovery link.</p>
+        {params.sent === "1" ? <p className="auth-notice" role="status">Request received. If you don&apos;t see a recovery email, check your spam folder or try again in a few minutes.</p> : null}
         {message ? <p className="auth-error" role="alert">{message}</p> : null}
         {!hostedMode() ? <p className="auth-notice">Hosted password recovery is available when this app runs in hosted mode.</p> : null}
         {configured ? (

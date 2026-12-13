@@ -15,10 +15,12 @@ before(async () => {
     create schema storage;
     create table storage.buckets (id text primary key, name text not null, public boolean not null, file_size_limit bigint, allowed_mime_types text[]);
     create schema auth;
-    create table auth.users (id uuid primary key, email text not null, raw_user_meta_data jsonb not null default '{}'::jsonb);
+    create table auth.users (id uuid primary key, email text not null, raw_user_meta_data jsonb not null default '{}'::jsonb, raw_app_meta_data jsonb not null default '{}'::jsonb);
     create function auth.uid() returns uuid language sql stable
       as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
     grant usage on schema auth to authenticated;
+    grant usage on schema auth to service_role;
+    grant select, insert, update on auth.users to service_role;
     insert into auth.users (id, email, raw_user_meta_data) values
       ('${alice}', 'alice@example.test', '{"afterlight_profile":{"displayName":"LegacyAlice"}}'),
       ('${bob}', 'bob@example.test', '{"afterlight_profile":{"displayName":"Bob_2"}}'),
@@ -46,6 +48,7 @@ before(async () => {
   await db.exec(await readFile(new URL("../supabase/migrations/202612120001_on_demand_episode_previews.sql", import.meta.url), "utf8"))
   await db.exec(await readFile(new URL("../supabase/migrations/202612120002_library_read_queries.sql", import.meta.url), "utf8"))
   await db.exec(await readFile(new URL("../supabase/migrations/202612120003_validate_account_data.sql", import.meta.url), "utf8"))
+  await db.exec(await readFile(new URL("../supabase/migrations/202612130001_account_invitations.sql", import.meta.url), "utf8"))
   await db.exec("insert into public.account_usernames values ('00000000-0000-0000-0000-000000000007', 'already_set'), ('00000000-0000-0000-0000-000000000009', 'reserved_1')")
 })
 
@@ -112,6 +115,58 @@ test("authentication request limits are private, action-scoped, and enforce each
   } finally {
     await db.exec("reset role")
   }
+})
+
+test("account invitations are service-only and signup consumption is atomic", async () => {
+  assert.deepEqual((await db.query("select has_table_privilege('anon', 'public.account_invitations', 'select,insert,update,delete') as anon_access, has_table_privilege('authenticated', 'public.account_invitations', 'select,insert,update,delete') as user_access, has_table_privilege('service_role', 'public.account_invitations', 'select,insert,update,delete') as service_access, has_function_privilege('anon', 'public.issue_account_invitation(text,text,uuid)', 'execute') as anon_call, has_function_privilege('authenticated', 'public.issue_account_invitation(text,text,uuid)', 'execute') as user_call, has_function_privilege('service_role', 'public.issue_account_invitation(text,text,uuid)', 'execute') as service_call")).rows[0], {
+    anon_access: false, user_access: false, service_access: true, anon_call: false, user_call: false, service_call: true,
+  })
+
+  const digest = "c".repeat(64)
+  await db.exec("set role service_role")
+  let invitationId
+  try {
+    invitationId = (await db.query("select public.issue_account_invitation(' New.User@Example.Test ', $1, $2) as id", [digest, alice])).rows[0].id
+    assert.ok(invitationId)
+    assert.equal((await db.query("select email from public.account_invitations where id = $1", [invitationId])).rows[0].email, "new.user@example.test")
+    const resendId = (await db.query("select public.issue_account_invitation('new.user@example.test', $1, $2) as id", ["d".repeat(64), alice])).rows[0].id
+    const newUserId = "00000000-0000-0000-0000-000000000011"
+    await db.transaction(async tx => {
+      await tx.query("insert into auth.users(id, email) values ($1, 'new.user@example.test')", [newUserId])
+      await tx.query("update auth.users set raw_app_meta_data = $2 where id = $1", [newUserId, {
+        afterlight_invitation_id: invitationId, afterlight_invitation_username: "new_user",
+      }])
+    })
+    await db.exec("reset role")
+    assert.deepEqual((await db.query("select username from public.account_usernames where user_id = $1", ["00000000-0000-0000-0000-000000000011"])).rows, [{ username: "new_user" }])
+    const used = (await db.query("select used_at from public.account_invitations where id in ($1, $2)", [invitationId, resendId])).rows
+    assert.equal(used.length, 2)
+    assert.ok(used.every(row => row.used_at))
+    await db.exec("set role service_role")
+    assert.equal((await db.query("select public.issue_account_invitation('NEW.USER@example.test', $1, $2) as id", ["d".repeat(64), alice])).rows[0].id, null)
+    await assert.rejects(db.query("insert into auth.users(id, email, raw_app_meta_data) values ($1, 'new.user@example.test', $2)", [
+      "00000000-0000-0000-0000-000000000012",
+      { afterlight_invitation_id: invitationId, afterlight_invitation_username: "new_user2" },
+    ]), { code: "23514" })
+
+    const expiredId = (await db.query("select public.issue_account_invitation('expired@example.test', $1, null) as id", ["e".repeat(64)])).rows[0].id
+    await db.query("update public.account_invitations set expires_at = now() - interval '1 second' where id = $1", [expiredId])
+    await assert.rejects(db.query("insert into auth.users(id, email, raw_app_meta_data) values ($1, 'expired@example.test', $2)", [
+      "00000000-0000-0000-0000-000000000013",
+      { afterlight_invitation_id: expiredId, afterlight_invitation_username: "expired_user" },
+    ]), { code: "23514" })
+
+    const collisionId = (await db.query("select public.issue_account_invitation('collision@example.test', $1, null) as id", ["f".repeat(64)])).rows[0].id
+    await assert.rejects(db.query("insert into auth.users(id, email, raw_app_meta_data) values ($1, 'collision@example.test', $2)", [
+      "00000000-0000-0000-0000-000000000014",
+      { afterlight_invitation_id: collisionId, afterlight_invitation_username: "already_set" },
+    ]), { code: "23505" })
+    assert.equal((await db.query("select used_at from public.account_invitations where id = $1", [collisionId])).rows[0].used_at, null)
+    assert.equal((await db.query("select count(*)::int as n from auth.users where id = '00000000-0000-0000-0000-000000000014'")).rows[0].n, 0)
+  } finally {
+    await db.exec("reset role")
+  }
+  await db.exec("delete from auth.users where id = '00000000-0000-0000-0000-000000000011'; delete from public.account_invitations where email in ('new.user@example.test', 'expired@example.test', 'collision@example.test')")
 })
 
 test("legacy profile names backfill only when canonical, available, and unambiguous", async () => {

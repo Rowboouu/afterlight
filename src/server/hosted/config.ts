@@ -17,7 +17,7 @@ export function sessionCookieOptions(secure = process.env.VERCEL === "1") {
 export function safeNextPath(value: unknown): string {
   if (typeof value !== "string" || !value.startsWith("/") || /^\/[/\\]/.test(value) || /[\\\u0000-\u001f\u007f]/.test(value)) return "/"
   const target = new URL(value, "https://afterlight.invalid")
-  if (target.pathname.startsWith("//") || target.pathname === "/sign-in" || target.pathname === "/forgot-password" || target.pathname.startsWith("/auth/") || target.pathname.startsWith("/api/")) return "/"
+  if (target.pathname.startsWith("//") || target.pathname === "/sign-in" || target.pathname === "/forgot-password" || target.pathname === "/onboarding" || target.pathname.startsWith("/auth/") || target.pathname.startsWith("/api/")) return "/"
   return target.pathname + target.search
 }
 

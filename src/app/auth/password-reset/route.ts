@@ -10,6 +10,7 @@ export async function POST(request: NextRequest) {
   const origin = hostedOrigin(request)
   const back = new URL("/forgot-password", origin)
   const fail = (error: string) => {
+    back.searchParams.delete("sent")
     back.searchParams.set("error", error)
     return NextResponse.redirect(back, { status: 303, headers: { "Cache-Control": "private, no-store" } })
   }
@@ -24,15 +25,34 @@ export async function POST(request: NextRequest) {
   try {
     if (email && !await takeAuthRequestSlot(request, "password-reset")) return fail("rate")
     back.searchParams.set("sent", "1")
-    const { client, response } = redirectWithAuth(request, back, config)
+    let verifierCookies: string[] = []
+    const { client, response } = redirectWithAuth(request, back, config, {
+      authFetch: (input, init) => {
+        verifierCookies = response.headers.getSetCookie()
+        return fetch(input, init)
+      },
+    })
     if (email) {
       const callback = new URL("/auth/callback", origin)
       callback.searchParams.set("next", accountSecurityPath + "?recovery=1")
-      await client.auth.resetPasswordForEmail(email, { redirectTo: callback.toString() })
+      const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo: callback.toString() })
+      if (error) {
+        const { code, status } = error
+        if (code === "over_request_rate_limit") return fail("rate")
+        if (status === 0 || status === 502 || status === 503) return fail("unavailable")
+
+        // Supabase cleans up the new PKCE cookies on error. Keep the same cookie
+        // writes as an accepted request so delivery errors stay private.
+        response.headers.delete("Set-Cookie")
+        for (const cookie of verifierCookies) response.headers.append("Set-Cookie", cookie)
+        if (code !== "user_not_found" && code !== "over_email_send_rate_limit") {
+          const safeCode = code && /^[a-z0-9_]{1,80}$/.test(code) ? code : "unknown"
+          console.warn("Password recovery request returned an error", { status, code: safeCode })
+        }
+      }
     }
     return response
   } catch {
-    back.searchParams.delete("sent")
     return fail("unavailable")
   }
 }

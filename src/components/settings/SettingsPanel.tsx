@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { ReactNode } from 'react';
 import type { ConfiguredSource, Settings, Source } from '@/lib/contracts';
 import { applyTheme, defaultTheme, readTheme, subscribeTheme } from '@/lib/theme';
 import './settings.css';
@@ -22,7 +23,7 @@ function sourceSignature(source: ConfiguredSource) {
   ]);
 }
 
-export default function SettingsPanel({ hosted }: { hosted: boolean }) {
+export default function SettingsPanel({ hosted, invitationSection }: { hosted: boolean; invitationSection?: ReactNode }) {
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => defaultTheme);
   const [prefs, setPrefs] = useState<Settings>(defaults);
   const [savedPrefs, setSavedPrefs] = useState<Settings | null>(null);
@@ -125,7 +126,7 @@ export default function SettingsPanel({ hosted }: { hosted: boolean }) {
   });
 
   return <main className="settings-page"><header className="settings-header"><h1>Settings</h1></header>
-    <div className="settings-layout"><nav className="settings-nav"><a href="#playback">Playback</a><a href="#appearance">Appearance</a><a href="#sources">Streaming sources</a>{!hosted && <a href="#library">Local library</a>}<a href="#data">Data</a></nav>
+    <div className="settings-layout"><nav className="settings-nav"><a href="#playback">Playback</a><a href="#appearance">Appearance</a><a href="#sources">Streaming sources</a>{!hosted && <a href="#library">Local library</a>}<a href="#data">Data</a>{invitationSection && <a href="#invitations">Invitations</a>}</nav>
     <div className="settings-content">
       <section className="settings-card" id="playback"><div className="settings-card-heading"><div><h2>Playback</h2></div></div><fieldset disabled={!savedPrefs} className="settings-fields m-0 min-w-0 border-0 p-0"><label>Preferred quality<select value={prefs.quality} onChange={(e) => update('quality', e.target.value)}><option value="auto">Auto</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="480p">480p</option></select></label><label>Playback speed<select value={prefs.speed} onChange={(e) => update('speed', Number(e.target.value))}>{[0.75, 1, 1.25, 1.5, 2].map((n) => <option key={n} value={n}>{n}×</option>)}</select></label><label>Subtitle preference<select value={prefs.subtitle} onChange={(e) => update('subtitle', e.target.value)}><option value="off">Off</option><option value="en">English</option><option value="ja">Japanese</option><option value="es">Spanish</option></select></label><Toggle title="Autoplay episodes" note="Start playback when you open an episode." value={prefs.autoplay} onChange={(v) => update('autoplay', v)} /><Toggle title="Play next automatically" note="Move forward when an episode ends." value={prefs.autoNext} onChange={(v) => update('autoNext', v)} /><Toggle title="Skip intros and outros" note="Use timestamps included with a source." value={prefs.autoSkip} onChange={(v) => update('autoSkip', v)} /></fieldset></section>
       <section className="settings-card" id="appearance">
@@ -156,6 +157,7 @@ export default function SettingsPanel({ hosted }: { hosted: boolean }) {
       </section>
       {!hosted && <section className="settings-card" id="library"><div className="settings-card-heading"><div><h2>Local library</h2></div><p>Index videos from a folder on this PC.</p></div><form className="index-form" onSubmit={indexMedia}><label>Windows media folder<input required disabled={!savedPrefs} value={prefs.directory} placeholder="D:\Anime" onChange={(e) => update('directory', e.target.value)} /></label><label>Optional AniList ID<input type="number" min="1" value={indexAnime} placeholder="Match one series" onChange={(e) => setIndexAnime(e.target.value)} /></label><p className="settings-help">Use an absolute folder path and filenames such as <code>Series Name - 04.mp4</code>. In a mixed folder, tag each series directory with its ID, such as <code>[anilist-1604]</code>.</p><button className="button-primary" disabled={busy || !prefs.directory}>Scan folder</button>{indexResult && <p className="operation-result" role="status">{indexResult}</p>}{unmatched.length > 0 && <details><summary>{unmatched.length} file(s) need matching</summary><ul>{unmatched.map((name) => <li key={name}>{name}</li>)}</ul></details>}</form></section>}
       <section className="settings-card" id="data"><div className="settings-card-heading"><div><h2>Data & privacy</h2></div><p>{hosted ? 'Your progress is saved to your account.' : 'Your progress stays in the local app database.'}</p></div><div className="data-action"><div><b>Clear watch history</b><p>Remove saved episode progress from your history.</p></div><button className="button-danger" disabled={busy} onClick={() => void clearHistory()}>Clear history</button></div></section>
+      {invitationSection}
       {(prefsChanged || notice) && <div className="settings-footer"><p role="status">{notice}</p>{prefsChanged && <button type="button" className="button-primary" onClick={() => void saveSettings()} disabled={busy}>Save preferences</button>}</div>}
     </div></div>
   </main>;

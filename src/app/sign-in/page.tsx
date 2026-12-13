@@ -2,13 +2,15 @@ import Link from "next/link"
 import { hostedMode, safeNextPath, supabaseConfig } from "@/server/hosted/config"
 import "./sign-in.css"
 
-type Props = { searchParams: Promise<{ error?: string; next?: string }> }
+type Props = { searchParams: Promise<{ error?: string; next?: string; notice?: string }> }
 
 export default async function SignInPage({ searchParams }: Props) {
   const params = await searchParams
   const configured = Boolean(supabaseConfig())
   const next = safeNextPath(params.next)
-  const message = params.error === "configuration"
+  const message = params.error === "invitation"
+    ? "Your setup session expired. Sign in with your temporary password again or ask for a new invitation."
+    : params.error === "configuration"
     ? "Hosted sign-in is not configured yet. Add the Supabase URL and publishable key to the deployment environment."
     : params.error === "credentials"
       ? "That username or email and password combination was not recognized."
@@ -27,6 +29,7 @@ export default async function SignInPage({ searchParams }: Props) {
         <p className="auth-eyebrow">Your quiet corner for anime</p>
         <h1 id="sign-in-title">Welcome back</h1>
         <p className="auth-copy">Sign in with your Afterlight username or email address.</p>
+        {params.notice === "onboarded" ? <p className="auth-notice" role="status">Your account is ready. Sign in with your new password.</p> : null}
         {message ? <p className="auth-error" role="alert">{message}</p> : null}
         {!hostedMode() ? <p className="auth-notice">Hosted sign-in is available when this app runs in hosted mode.</p> : null}
         {configured ? (
@@ -40,7 +43,7 @@ export default async function SignInPage({ searchParams }: Props) {
           </form>
         ) : null}
         <p className="auth-links"><Link href={`/forgot-password${next !== "/" ? `?next=${encodeURIComponent(next)}` : ""}`}>Forgot password?</Link></p>
-        <p className="auth-footnote">Access is invite only. Ask your Afterlight administrator to provision your account.</p>
+        <p className="auth-footnote">Have an invitation? Sign in with the email and temporary password from your invitation.</p>
       </section>
     </main>
   )

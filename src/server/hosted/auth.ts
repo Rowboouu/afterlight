@@ -8,9 +8,15 @@ import { profileAvatarCookie } from "@/lib/profile"
 import { sessionCookieOptions, supabaseConfig } from "./config"
 import { readProfile } from "./profile"
 
-export function redirectWithAuth(request: NextRequest, target: URL, config: NonNullable<ReturnType<typeof supabaseConfig>>, status = 303) {
+export function redirectWithAuth(
+  request: NextRequest,
+  target: URL,
+  config: NonNullable<ReturnType<typeof supabaseConfig>>,
+  { status = 303, authFetch }: { status?: number; authFetch?: typeof fetch } = {},
+) {
   const response = NextResponse.redirect(target, { status, headers: { "Cache-Control": "private, no-store" } })
   const client = createServerClient(config.url, config.key, {
+    global: { fetch: authFetch },
     cookieOptions: sessionCookieOptions(target.protocol === "https:"),
     cookies: {
       getAll: () => request.cookies.getAll(),

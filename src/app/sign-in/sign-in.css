@@ -6,7 +6,7 @@
 .auth-copy, .auth-footnote { color: var(--muted); line-height: 1.7; font-size: .9rem; }
 .auth-form { display: grid; gap: 12px; margin-top: 28px; }
 .auth-form label { font-size: .83rem; font-weight: 700; }
-.auth-form input { min-width: 0; padding: 13px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); color: var(--foreground); font: inherit; }
+.auth-form :is(input, select) { min-width: 0; padding: 13px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--background); color: var(--foreground); font: inherit; }
 .auth-form button { margin-top: 6px; padding: 14px 16px; border: 0; border-radius: 999px; background: var(--accent); color: var(--accent-foreground); font: inherit; font-weight: 750; }
 .auth-links { margin: 16px 0 0; font-size: .86rem; }
 .auth-links a { color: var(--accent); text-underline-offset: 3px; }

@@ -3,6 +3,7 @@ import { loginEmail, loginUsername } from "@/lib/login"
 import { hostedAdmin } from "@/server/hosted/admin"
 import { redirectWithAuth, setProfileAvatarCookie } from "@/server/hosted/auth"
 import { readAuthForm } from "@/server/hosted/auth-form"
+import { clearHostedOnboarding, findHostedInvitation, setHostedOnboarding } from "@/server/hosted/invitations"
 import { takeAuthRequestSlot } from "@/server/hosted/auth-rate-limit"
 import { hostedMode, hostedOrigin, safeNextPath, supabaseConfig } from "@/server/hosted/config"
 import { sameOriginWrite } from "@/server/local-request"
@@ -27,6 +28,16 @@ export async function POST(request: NextRequest) {
   try {
     if (!await takeAuthRequestSlot(request, "sign-in")) return fail("rate")
     let email = loginEmail(identifier)
+    if (email) {
+      const invitation = await findHostedInvitation(email, password)
+      if (invitation) {
+        const target = NextResponse.redirect(new URL("/onboarding", origin), {
+          status: 303, headers: { "Cache-Control": "private, no-store" },
+        })
+        setHostedOnboarding(target, invitation.id, origin.startsWith("https:"))
+        return target
+      }
+    }
     if (!email) {
       const username = loginUsername(identifier)
       if (!username) return fail("credentials")
@@ -40,6 +51,7 @@ export async function POST(request: NextRequest) {
     if (error?.status === 429) return fail("rate")
     if (error && error.status && error.status >= 500) return fail("unavailable")
     if (error || !data.user) return fail("credentials")
+    if (request.cookies.has("afterlight-onboarding")) clearHostedOnboarding(response, origin.startsWith("https:"))
     setProfileAvatarCookie(response, data.user, origin)
     return response
   } catch {

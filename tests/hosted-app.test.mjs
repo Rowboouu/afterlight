@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { generateKeyPairSync, sign as signJwt } from "node:crypto"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createServer } from "node:http"
@@ -12,11 +13,20 @@ const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url")
 const expiresAt = Math.floor(Date.now() / 1_000) + 3_600
 const makeToken = id => `${encode({ alg: "HS256", typ: "JWT" })}.${encode({ exp: expiresAt, sub: id })}.fixture`
 const makeCookie = access_token => `sb-127-auth-token=base64-${encode({ access_token, refresh_token: "fixture", expires_at: expiresAt })}`
+const { privateKey: stalePrivateKey, publicKey: stalePublicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+const staleJwk = { ...stalePublicKey.export({ format: "jwk" }), alg: "ES256", use: "sig", kid: "stale-session-fixture" }
+const staleToken = (() => {
+  const header = encode({ alg: "ES256", typ: "JWT", kid: staleJwk.kid })
+  const payload = encode({ iss: "http://127.0.0.1/auth/v1", aud: "authenticated", exp: expiresAt,
+    iat: Math.floor(Date.now() / 1_000), sub: userId, email: "member@example.test", role: "authenticated" })
+  const data = `${header}.${payload}`
+  return `${data}.${signJwt("sha256", Buffer.from(data), { key: stalePrivateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`
+})()
 const token = makeToken(userId)
 const otherToken = makeToken(otherUserId)
 const cookie = makeCookie(token)
 const primaryUser = { id: userId, aud: "authenticated", email: "member@example.test", user_metadata: { retained: true } }
-const otherUser = { id: otherUserId, aud: "authenticated", email: "friend@example.test", user_metadata: { afterlight_profile: { displayName: "Old name", avatarId: "frieren" } } }
+const otherUser = { id: otherUserId, aud: "authenticated", email: "friend@example.test", app_metadata: { afterlight_role: "admin" }, user_metadata: { afterlight_profile: { displayName: "Old name", avatarId: "frieren" } } }
 const usersByAuthorization = new Map([[`Bearer ${token}`, primaryUser], [`Bearer ${otherToken}`, otherUser]])
 const usernames = new Map([[userId, "member"]])
 const hostedSettings = new Map([[userId, { theme: "light", quality: "1080p", autoplay: true }]])
@@ -26,12 +36,49 @@ let upstream
 let base
 let output = ""
 let denyAuthRequests = false
+let recoveryFixture = { status: 200, body: {} }
+const invitations = new Map()
+const invitedUsers = new Map()
+const invitationMail = []
+let invitationSequence = 0
+let inviteWebhookStatus = 204
 
 before(async () => {
   upstream = createServer(async (request, response) => {
     const url = new URL(request.url, "http://127.0.0.1")
     const { pathname } = url
     response.setHeader("Content-Type", "application/json")
+    response.setHeader("X-Supabase-Api-Version", "2024-01-01")
+    if (pathname === "/fixture/invite-mail" && request.method === "POST") {
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      invitationMail.push({ method: request.method, authorization: request.headers.authorization,
+        contentType: request.headers["content-type"], body: JSON.parse(Buffer.concat(chunks).toString()) })
+      response.statusCode = inviteWebhookStatus
+      return response.end()
+    }
+    if (pathname === "/auth/v1/.well-known/jwks.json") return response.end(JSON.stringify({ keys: [staleJwk] }))
+    if (pathname === "/auth/v1/admin/users" && request.method === "POST") {
+      assert.equal(request.headers.authorization, "Bearer fixture-service-key")
+      const chunks = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString())
+      const invite = invitations.get(body.app_metadata?.afterlight_invitation_id)
+      if (!invite || invite.used_at || invite.email !== body.email || !body.email_confirm || !body.password) {
+        response.statusCode = 422
+        return response.end('{"message":"Invitation cannot be used"}')
+      }
+      const id = "00000000-0000-0000-0000-000000000003"
+      const created = { id, aud: "authenticated", email: body.email, user_metadata: body.user_metadata, app_metadata: body.app_metadata }
+      for (const record of invitations.values()) {
+        if (record.email === body.email) record.used_at = new Date().toISOString()
+      }
+      invitedUsers.set(body.email, { user: created, password: body.password })
+      usernames.set(id, body.app_metadata.afterlight_invitation_username)
+      usersByAuthorization.set(`Bearer ${makeToken(id)}`, created)
+      calls.push({ invitedAccount: body })
+      return response.end(JSON.stringify({ user: created }))
+    }
     if (pathname === "/rest/v1/rpc/take_auth_request_slot") {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
@@ -42,14 +89,15 @@ before(async () => {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
       calls.push({ recovery: JSON.parse(Buffer.concat(chunks).toString()), redirect: url.searchParams.get("redirect_to") })
-      return response.end("{}")
+      response.statusCode = recoveryFixture.status
+      return response.end(JSON.stringify(recoveryFixture.body))
     }
     if (pathname === "/rest/v1/rpc/resolve_login_email") {
       const chunks = []
       for await (const chunk of request) chunks.push(chunk)
       const body = JSON.parse(Buffer.concat(chunks).toString())
       calls.push({ loginResolution: body, authorization: request.headers.authorization })
-      const user = [primaryUser, otherUser].find(candidate => usernames.get(candidate.id) === body.p_username)
+      const user = [...usersByAuthorization.values()].find(candidate => usernames.get(candidate.id) === body.p_username)
       return response.end(JSON.stringify(user?.email ?? null))
     }
     if (pathname === "/rest/v1/rpc/claim_episode_preview_title") {
@@ -63,12 +111,14 @@ before(async () => {
       for await (const chunk of request) chunks.push(chunk)
       const body = JSON.parse(Buffer.concat(chunks).toString())
       calls.push({ passwordSignIn: body })
-      if (body.email !== "member@example.test" || body.password !== "fixture-password") {
+      const invited = invitedUsers.get(body.email)
+      if ((body.email !== "member@example.test" || body.password !== "fixture-password") && (!invited || invited.password !== body.password)) {
         response.statusCode = 400
         return response.end('{"message":"Invalid login credentials"}')
       }
-      return response.end(JSON.stringify({ access_token: token, refresh_token: "fixture", expires_at: expiresAt,
-        expires_in: 3_600, token_type: "bearer", user: primaryUser }))
+      const signedUser = invited?.user ?? primaryUser
+      return response.end(JSON.stringify({ access_token: invited ? makeToken(signedUser.id) : token, refresh_token: "fixture", expires_at: expiresAt,
+        expires_in: 3_600, token_type: "bearer", user: signedUser }))
     }
     if (pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "pkce") {
       const chunks = []
@@ -84,6 +134,22 @@ before(async () => {
       }))
     }
     if (request.headers.authorization === "Bearer fixture-service-key") {
+      if (pathname === "/rest/v1/rpc/issue_account_invitation") {
+        const chunks = []
+        for await (const chunk of request) chunks.push(chunk)
+        const body = JSON.parse(Buffer.concat(chunks).toString())
+        if ([...usersByAuthorization.values()].some(user => user.email === body.p_email)) return response.end("null")
+        const id = `00000000-0000-0000-0000-${String(++invitationSequence).padStart(12, "0")}`
+        invitations.set(id, { id, email: body.p_email, secret_hash: body.p_secret_hash, created_by: body.p_created_by, used_at: null, expires_at: new Date(Date.now() + 86400000).toISOString() })
+        return response.end(JSON.stringify(id))
+      }
+      if (pathname === "/rest/v1/account_invitations") {
+        const id = url.searchParams.get("id")?.replace(/^eq\./, "")
+        const email = url.searchParams.get("email")?.replace(/^eq\./, "")
+        const hash = url.searchParams.get("secret_hash")?.replace(/^eq\./, "")
+        const record = id ? invitations.get(id) : [...invitations.values()].find(item => item.email === email && item.secret_hash === hash)
+        return response.end(JSON.stringify(record && !record.used_at ? [{ id: record.id, email: record.email, secret_hash: record.secret_hash }] : []))
+      }
       if (pathname === "/rest/v1/anikoto_cache") return response.end(JSON.stringify([{
         anime_id: 64340, mal_id: 64340, series_id: "64340", episodes_json: [{ number: 1, sub: "https://megaplay.buzz/stream/s-2/64340/sub" }],
         checked_at: Date.now(),
@@ -108,6 +174,10 @@ before(async () => {
       }
     }
     const user = usersByAuthorization.get(request.headers.authorization)
+    if (pathname === "/auth/v1/user" && request.headers.authorization === `Bearer ${staleToken}`) {
+      response.statusCode = 403
+      return response.end('{"code":"session_not_found","message":"Session from session_id claim in JWT does not exist"}')
+    }
     if (!user) {
       response.statusCode = 401
       return response.end('{"message":"Invalid token"}')
@@ -195,6 +265,13 @@ before(async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input);
+      if (url.href === "https://n8n.example.test/webhook/afterlight-invite") {
+        const body = JSON.parse(init?.body ?? "{}");
+        const response = await originalFetch(${JSON.stringify(`http://127.0.0.1:${upstream.address().port}/fixture/invite-mail`)}, {
+          method: init?.method ?? "GET", headers: { Authorization: new Headers(init?.headers).get("authorization"), "Content-Type": new Headers(init?.headers).get("content-type") }, body: JSON.stringify(body),
+        });
+        return response;
+      }
       if (url.origin === "https://consumet.example" && url.pathname === "/anime/fixture/watch/fixture-episode") {
         return Response.json({ sources: [
           { url: "https://media.example/fixture.m3u8", isM3U8: true },
@@ -304,6 +381,8 @@ before(async () => {
       NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${upstream.address().port}`,
       NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "fixture-key",
       SUPABASE_SECRET_KEY: "fixture-service-key",
+      AFTERLIGHT_INVITE_WEBHOOK_URL: "https://n8n.example.test/webhook/afterlight-invite",
+      AFTERLIGHT_INVITE_WEBHOOK_SECRET: "fixture shared key",
       AFTERLIGHT_CONSUMET_ORIGIN: "https://consumet.example",
       AFTERLIGHT_CONSUMET_CATALOG: "fixture",
       AFTERLIGHT_CONSUMET_EPISODES: '{"64340":{"1":"fixture-episode","3":"progressive-episode"}}',
@@ -543,6 +622,98 @@ test("hosted password sign-in resolves usernames and preserves only safe redirec
   assert.equal(emailSignIn.headers.get("location"), base + "/")
 })
 
+test("admin invitations onboard a new account without granting a session before setup", async () => {
+  const adminSettings = await fetch(base + "/settings", { headers: { Cookie: makeCookie(otherToken) } })
+  assert.equal(adminSettings.status, 200)
+  const adminSettingsHtml = await adminSettings.text()
+  assert.match(adminSettingsHtml, /id="invitations"/)
+  assert.match(adminSettingsHtml, /name="email"/)
+  const memberSettings = await fetch(base + "/settings", { headers: { Cookie: cookie } })
+  assert.equal(memberSettings.status, 200)
+  assert.doesNotMatch(await memberSettings.text(), /id="invitations"|name="email"/)
+  const forbidden = await fetch(base + "/auth/invitations", {
+    method: "POST", redirect: "manual", headers: { Origin: base, Cookie: cookie },
+    body: new URLSearchParams({ email: "new-member@example.test" }),
+  })
+  assert.equal(forbidden.status, 403)
+
+  const sent = await fetch(base + "/auth/invitations", {
+    method: "POST", redirect: "manual", headers: { Origin: base, Cookie: makeCookie(otherToken) },
+    body: new URLSearchParams({ email: "New-Member@example.test" }),
+  })
+  const sentLocation = new URL(sent.headers.get("location"), base)
+  assert.equal(sentLocation.pathname, "/settings")
+  assert.equal(sentLocation.searchParams.get("invitationStatus"), "sent")
+  assert.equal(sentLocation.hash, "#invitations")
+  const sentSettings = await fetch(sentLocation, { headers: { Cookie: makeCookie(otherToken) } })
+  assert.match(await sentSettings.text(), /Invitation sent\./)
+  assert.equal(invitationMail.length, 1)
+  const webhook = invitationMail[0]
+  assert.equal(webhook.method, "POST")
+  assert.equal(webhook.authorization, "Bearer fixture shared key")
+  assert.match(webhook.contentType, /^application\/json\b/i)
+  assert.equal(webhook.body.to, "new-member@example.test")
+  assert.equal(typeof webhook.body.subject, "string")
+  const mailText = webhook.body.text
+  const temporaryPassword = /Temporary password: (AL1-[A-Za-z0-9_-]{32})/.exec(mailText)?.[1]
+  assert.ok(temporaryPassword, "fixture email should include a temporary password")
+  assert.match(mailText, /Sign-in email: new-member@example\.test/)
+  assert.match(mailText, new RegExp(`Sign in here: ${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/sign-in`))
+  assert.doesNotMatch(JSON.stringify({ location: sent.headers.get("location"), body: await sent.clone().text() }), /fixture shared key/)
+
+  inviteWebhookStatus = 200
+  const unavailable = await fetch(base + "/auth/invitations", {
+    method: "POST", redirect: "manual", headers: { Origin: base, Cookie: makeCookie(otherToken) },
+    body: new URLSearchParams({ email: "second-member@example.test" }),
+  })
+  inviteWebhookStatus = 204
+  const unavailableLocation = new URL(unavailable.headers.get("location"), base)
+  assert.equal(unavailableLocation.pathname, "/settings")
+  assert.equal(unavailableLocation.searchParams.get("invitationStatus"), "unavailable")
+  assert.equal(unavailableLocation.hash, "#invitations")
+  const unavailableSettings = await fetch(unavailableLocation, { headers: { Cookie: makeCookie(otherToken) } })
+  assert.match(await unavailableSettings.text(), /Invitations are temporarily unavailable\./)
+  assert.doesNotMatch(JSON.stringify({ location: unavailable.headers.get("location"), body: await unavailable.clone().text() }), /fixture shared key/)
+
+  const signIn = await fetch(base + "/auth/sign-in", {
+    method: "POST", redirect: "manual", headers: { Origin: base },
+    body: new URLSearchParams({ identifier: "new-member@example.test", password: temporaryPassword }),
+  })
+  assert.equal(signIn.headers.get("location"), base + "/onboarding")
+  const setupCookie = signIn.headers.getSetCookie().find(value => value.startsWith("afterlight-onboarding="))
+  assert.ok(setupCookie?.includes("HttpOnly"))
+  assert.ok(!signIn.headers.getSetCookie().some(value => value.startsWith("sb-127-auth-token=")))
+  const onboardingCookies = setupCookie.split(";", 1)[0]
+  assert.equal((await fetch(base + "/api/profile", { headers: { Cookie: onboardingCookies } })).status, 401)
+  const onboardingPage = await fetch(base + "/onboarding", { headers: { Cookie: onboardingCookies } })
+  assert.equal(onboardingPage.status, 200)
+  assert.match(await onboardingPage.text(), /<input\b(?=[^>]*\bvalue="new-member@example\.test")(?=[^>]*\breadonly\b)[^>]*>/i)
+
+  const finish = (confirmPassword, password = "permanent-fixture-password") => fetch(base + "/auth/onboarding", {
+    method: "POST", redirect: "manual", headers: { Origin: base, Cookie: onboardingCookies },
+    body: new URLSearchParams({ username: "new_member", avatarId: "frieren", password, confirmPassword }),
+  })
+  const mismatch = await finish("different-permanent-password")
+  assert.equal(mismatch.headers.get("location"), base + "/onboarding?error=mismatch")
+  assert.equal(invitedUsers.size, 0, "mismatched passwords must not create an account")
+  assert.equal((await finish(temporaryPassword, temporaryPassword)).headers.get("location"), base + "/onboarding?error=same")
+
+  const completed = await finish("permanent-fixture-password")
+  assert.equal(completed.headers.get("location"), base + "/")
+  const sessionCookie = completed.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token="))
+  assert.ok(sessionCookie?.includes("HttpOnly"), "successful onboarding should establish a normal auth session")
+  assert.ok(completed.headers.getSetCookie().some(value => value.startsWith("afterlight-onboarding=;") && /Max-Age=0/i.test(value)))
+  const newAuthCookie = sessionCookie.split(";", 1)[0]
+  const profile = await fetch(base + "/api/profile", { headers: { Cookie: newAuthCookie } })
+  assert.equal(profile.status, 200)
+  assert.equal((await profile.json()).profile.avatarId, "frieren")
+  const replay = await fetch(base + "/auth/sign-in", {
+    method: "POST", redirect: "manual", headers: { Origin: base },
+    body: new URLSearchParams({ identifier: "new-member@example.test", password: temporaryPassword }),
+  })
+  assert.match(replay.headers.get("location"), /error=credentials/)
+})
+
 test("oversized auth forms and throttled requests never reach password verification or recovery", async () => {
   const run = (path, fields, forwarded) => fetch(base + path, {
     method: "POST", redirect: "manual", headers: { Origin: base, "x-vercel-forwarded-for": forwarded },
@@ -606,6 +777,57 @@ test("password recovery redirects to a generic sent state with a safe recovery d
   assert.equal((await setPassword("different-password")).headers.get("location"), base + "/profile?error=mismatch&recovery=1#password")
   assert.equal((await setPassword("new-fixture-password")).headers.get("location"), base + "/profile?saved=password#password")
   assert.deepEqual(calls.filter(value => value.updatedPassword), [{ updatedPassword: "new-fixture-password", userId }])
+})
+
+test("password recovery maps provider throttling and outages without sending or exposing recipient state", async () => {
+  const request = email => fetch(base + "/auth/password-reset", {
+    method: "POST", redirect: "manual", headers: { Origin: base },
+    body: new URLSearchParams({ email, next: "/library?tab=saved" }),
+  })
+  const checkpoint = calls.length
+  const locationParams = response => new URL(response.headers.get("location"), base).searchParams
+  const cookieShape = response => response.headers.getSetCookie().map(value => ({
+    name: value.split("=", 1)[0].replace(/-flow-[A-Za-z0-9_-]{8,64}-code-verifier$/, "-flow-<id>-code-verifier"),
+    deleted: /(?:Max-Age=0|Expires=Thu, 01 Jan 1970)/i.test(value),
+  })).sort((a, b) => a.name.localeCompare(b.name))
+  try {
+    recoveryFixture = { status: 429, body: { code: "over_request_rate_limit", message: "too many" } }
+    const limited = await request("member@example.test")
+    assert.equal(locationParams(limited).get("error"), "rate")
+    assert.equal(locationParams(limited).get("next"), "/library?tab=saved")
+    assert.equal(locationParams(limited).has("sent"), false)
+
+    recoveryFixture = { status: 503, body: { message: "gateway unavailable" } }
+    const unavailable = await request("member@example.test")
+    assert.equal(locationParams(unavailable).get("error"), "unavailable")
+    assert.equal(locationParams(unavailable).get("next"), "/library?tab=saved")
+    assert.equal(locationParams(unavailable).has("sent"), false)
+
+    for (const [status, body] of [
+      [429, { code: "user_not_found", message: "unknown recipient" }],
+      [429, { code: "over_email_send_rate_limit", message: "recipient cooldown" }],
+      [500, { message: "internal error" }],
+      [504, { message: "email delivery timeout" }],
+    ]) {
+      recoveryFixture = { status, body }
+      const generic = await request(body.code === "user_not_found" ? "missing@example.test" : "member@example.test")
+      assert.equal(locationParams(generic).get("sent"), "1")
+      assert.equal(locationParams(generic).has("error"), false)
+      assert.equal(locationParams(generic).get("next"), "/library?tab=saved")
+      if (body.code === "over_email_send_rate_limit") {
+        recoveryFixture = { status: 200, body: {} }
+        const success = await request("member@example.test")
+        assert.deepEqual(cookieShape(generic), cookieShape(success))
+        assert.ok(cookieShape(generic).some(cookie => /-flows-code-verifier$/.test(cookie.name)))
+        assert.ok(cookieShape(generic).some(cookie => /-flow-<id>-code-verifier$/.test(cookie.name)))
+        assert.ok(cookieShape(generic).every(cookie => !cookie.deleted), "generic provider failures preserve active PKCE cookies")
+        recoveryFixture = { status, body }
+      }
+    }
+  } finally {
+    recoveryFixture = { status: 200, body: {} }
+  }
+  assert.equal(calls.slice(checkpoint).filter(value => value.recovery).length, 7)
 })
 
 test("hosted library queries use the verified account and block foreign-origin writes", async () => {
@@ -753,5 +975,31 @@ test("hosted profile updates save only the allowed avatar to the signed-in accou
   })
   assert.equal(signOut.status, 303)
   assert.ok(signOut.headers.getSetCookie().some(value => value.startsWith("afterlight-avatar=;")))
+  assert.ok(signOut.headers.getSetCookie().some(value => value.startsWith("sb-127-auth-token=;")), "sign-out must clear the session cookie")
   assert.ok(!signOut.headers.getSetCookie().some(value => value.startsWith("theme=")))
+  const signedOutProfile = await fetch(base + "/profile", { redirect: "manual" })
+  assert.equal(signedOutProfile.status, 307)
+  assert.match(signedOutProfile.headers.get("location"), /^\/sign-in\?next=%2Fprofile$/)
+})
+
+test("a stale signed JWT returns the profile to sign-in and clears the stale auth cookie", async () => {
+  const staleCookie = makeCookie(staleToken)
+  const profile = await fetch(base + "/profile", { headers: { Cookie: staleCookie }, redirect: "manual" })
+  const signInPath = "/sign-in?next=%2Fprofile"
+  if (profile.status === 200) {
+    // Next.js can send a server component redirect in the already-streaming page.
+    assert.match(await profile.text(), /http-equiv="refresh"[^>]+url=\/sign-in\?next=%2Fprofile/)
+  } else {
+    assert.equal(profile.status, 307)
+    assert.equal(profile.headers.get("location"), signInPath)
+  }
+
+  const signIn = await fetch(base + signInPath, {
+    headers: { Cookie: staleCookie }, redirect: "manual",
+  })
+  assert.equal(signIn.status, 200)
+  assert.match(await signIn.text(), /Welcome back/)
+  const cleared = signIn.headers.getSetCookie()
+  assert.ok(cleared.some(value => value.startsWith("sb-127-auth-token=;")
+    && /(?:Max-Age=0|Expires=Thu, 01 Jan 1970)/i.test(value)), "stale session cookie must be deleted")
 })
