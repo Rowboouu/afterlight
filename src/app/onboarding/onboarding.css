@@ -15,53 +15,75 @@
 }
 
 .onboarding-stepper {
+  --step-marker-size: 34px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
   margin: 22px 0 0;
   padding: 0;
   list-style: none;
 }
 
 .onboarding-stepper li {
-  display: flex;
+  position: relative;
+  display: grid;
   min-width: 0;
-  align-items: center;
+  justify-items: center;
   gap: 8px;
   color: var(--muted);
   font-size: .82rem;
   font-weight: 650;
 }
 
-.onboarding-step-number {
+.onboarding-stepper li:not(:last-child)::after {
+  position: absolute;
+  top: calc(var(--step-marker-size) / 2 - 1px);
+  left: 50%;
+  width: 100%;
+  height: 2px;
+  background: var(--border);
+  content: '';
+}
+
+.onboarding-step-marker {
+  z-index: 1;
   display: inline-grid;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 30px;
+  width: var(--step-marker-size);
+  height: var(--step-marker-size);
   place-items: center;
   border: 1px solid var(--border);
   border-radius: 50%;
-  color: inherit;
-  font-size: .8rem;
+  background: var(--panel);
+}
+
+.onboarding-stepper li:not([data-complete]) .onboarding-step-marker::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
 }
 
 .onboarding-stepper li[aria-current='step'] {
-  color: var(--foreground);
+  color: var(--accent);
 }
 
-.onboarding-stepper li[aria-current='step'] .onboarding-step-number {
+.onboarding-stepper li[aria-current='step'] .onboarding-step-marker,
+.onboarding-stepper li[data-complete] .onboarding-step-marker {
   border-color: var(--accent);
   background: var(--accent);
   color: var(--accent-foreground);
+}
+
+.onboarding-stepper li[aria-current='step'] .onboarding-step-marker {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .onboarding-stepper li[data-complete] {
   color: var(--foreground);
 }
 
-.onboarding-stepper li[data-complete] .onboarding-step-number {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+.onboarding-stepper li[data-complete]::after {
+  background: var(--accent);
 }
 
 .onboarding-step {
@@ -73,6 +95,34 @@
 
 .onboarding-step[hidden] {
   display: none;
+}
+
+.onboarding-form[data-direction='forward'] .onboarding-step:not([hidden]) {
+  --onboarding-step-offset: 10px;
+  animation: onboarding-step-enter 180ms ease-out both;
+}
+
+.onboarding-form[data-direction='back'] .onboarding-step:not([hidden]) {
+  --onboarding-step-offset: -10px;
+  animation: onboarding-step-enter 180ms ease-out both;
+}
+
+@keyframes onboarding-step-enter {
+  from {
+    opacity: 0;
+    transform: translateX(var(--onboarding-step-offset));
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-form[data-direction] .onboarding-step:not([hidden]) {
+    animation: none;
+  }
 }
 
 .onboarding-step-heading,
@@ -142,15 +192,12 @@
 .onboarding-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 12px;
 }
 
-.onboarding-actions > :first-child {
-  margin-right: auto;
-}
-
 .onboarding-actions .onboarding-back {
+  margin-inline-end: auto;
   width: auto;
   min-width: 96px;
   border: 1px solid var(--border);
@@ -184,13 +231,10 @@
   }
 
   .onboarding-stepper {
-    gap: 6px;
+    --step-marker-size: 30px;
   }
 
   .onboarding-stepper li {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 5px;
     font-size: .72rem;
   }
 

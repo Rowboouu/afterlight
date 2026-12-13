@@ -695,7 +695,7 @@ test("admin invitations onboard a new account without granting a session before 
   const stepper = /<ol\b(?=[^>]*\bclass="[^"]*\bonboarding-stepper\b)[^>]*>([\s\S]*?)<\/ol>/i.exec(onboardingHtml)
   assert.ok(stepper, "onboarding should render its three-step indicator")
   const steps = [...stepper[1].matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/gi)]
-  assert.deepEqual(steps.map(([, , content]) => content.replace(/<[^>]+>/g, "").trim()), ["1Account", "2Avatar", "3Password"])
+  assert.deepEqual(steps.map(([, , content]) => content.replace(/<[^>]+>/g, "").trim()), ["Account", "Avatar", "Password"])
   assert.ok(/\baria-current="step"/.test(steps[0][1]), "Account should be the initial active step")
   assert.ok(steps.slice(1).every(([, attributes]) => !/\baria-current=/.test(attributes)), "only the active step should have aria-current")
   const onboardingForm = [...onboardingHtml.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)]
@@ -714,7 +714,8 @@ test("admin invitations onboard a new account without granting a session before 
   assert.ok(avatarRadios.some(tag => /\bvalue="frieren"/i.test(tag)), "the avatar picker should use native radio inputs")
   assert.match(onboardingHtml, /src="\/avatars\/frieren\.webp"/)
 
-  const finish = (confirmPassword, password = "permanent-fixture-password") => fetch(base + "/auth/onboarding", {
+  const permanentPassword = "Permanent-Fixture-15!"
+  const finish = (confirmPassword, password = permanentPassword) => fetch(base + "/auth/onboarding", {
     method: "POST", redirect: "manual", headers: { Origin: base, Cookie: onboardingCookies },
     body: new URLSearchParams({ username: "new_member", avatarId: "frieren", password, confirmPassword }),
   })
@@ -723,7 +724,11 @@ test("admin invitations onboard a new account without granting a session before 
   assert.equal(invitedUsers.size, 0, "mismatched passwords must not create an account")
   assert.equal((await finish(temporaryPassword, temporaryPassword)).headers.get("location"), base + "/onboarding?error=same")
 
-  const completed = await finish("permanent-fixture-password")
+  const incompleteClasses = await finish("long-enough-password", "long-enough-password")
+  assert.equal(incompleteClasses.headers.get("location"), base + "/onboarding?error=requirements")
+  assert.equal(invitedUsers.size, 0, "passwords missing required character classes must not create an account")
+
+  const completed = await finish(permanentPassword)
   assert.equal(completed.headers.get("location"), base + "/")
   const sessionCookie = completed.headers.getSetCookie().find(value => value.startsWith("sb-127-auth-token="))
   assert.ok(sessionCookie?.includes("HttpOnly"), "successful onboarding should establish a normal auth session")
@@ -793,15 +798,17 @@ test("password recovery redirects to a generic sent state with a safe recovery d
   const page = await fetch(completed.headers.get("location"), { headers: { Cookie: sessionCookie } })
   assert.equal(page.status, 200)
   assert.match(await page.text(), /id="password"/)
-  const setPassword = async (confirmPassword, origin = base, password = "new-fixture-password") => fetch(base + "/auth/account", {
+  const permanentPassword = "Recovery-Fixture-15!"
+  const setPassword = async (confirmPassword, origin = base, password = permanentPassword) => fetch(base + "/auth/account", {
     method: "POST", redirect: "manual", headers: { Cookie: sessionCookie, Origin: origin },
     body: new URLSearchParams({ intent: "password", recovery: "1", password, confirmPassword }),
   })
   assert.equal((await setPassword("new-fixture-password", "https://outside.example")).status, 403)
   assert.equal((await setPassword("short-password", base, "short-password")).headers.get("location"), base + "/profile?error=length&recovery=1#password")
+  assert.equal((await setPassword("long-enough-password", base, "long-enough-password")).headers.get("location"), base + "/profile?error=requirements&recovery=1#password")
   assert.equal((await setPassword("different-password")).headers.get("location"), base + "/profile?error=mismatch&recovery=1#password")
-  assert.equal((await setPassword("new-fixture-password")).headers.get("location"), base + "/profile?saved=password#password")
-  assert.deepEqual(calls.filter(value => value.updatedPassword), [{ updatedPassword: "new-fixture-password", userId }])
+  assert.equal((await setPassword(permanentPassword)).headers.get("location"), base + "/profile?saved=password#password")
+  assert.deepEqual(calls.filter(value => value.updatedPassword), [{ updatedPassword: permanentPassword, userId }])
 })
 
 test("password recovery maps provider throttling and outages without sending or exposing recipient state", async () => {

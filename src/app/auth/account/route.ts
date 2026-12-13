@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { loginUsername, minimumPasswordLength } from "@/lib/login"
+import { loginUsername, newPasswordError } from "@/lib/login"
 import { getHostedSession } from "@/server/hosted/auth"
 import { readAuthForm } from "@/server/hosted/auth-form"
 import { hostedMode, hostedOrigin } from "@/server/hosted/config"
@@ -35,9 +35,9 @@ export async function POST(request: NextRequest) {
   if (intent === "password") {
     const recovery = form?.get("recovery") === "1"
     const password = form?.get("password")
-    if (typeof password !== "string" || [...password].length < minimumPasswordLength || Buffer.byteLength(password, "utf8") > 72) {
-      return back("error", "length", "password", recovery)
-    }
+    if (typeof password !== "string") return back("error", "length", "password", recovery)
+    const passwordError = newPasswordError(password)
+    if (passwordError) return back("error", passwordError, "password", recovery)
     if (password !== form?.get("confirmPassword")) return back("error", "mismatch", "password", recovery)
     const { error } = await session.client.auth.updateUser({ password })
     if (!error) return back("saved", "password", "password")

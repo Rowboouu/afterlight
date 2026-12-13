@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { loginUsername, minimumPasswordLength } from "@/lib/login"
+import { loginUsername, newPasswordError } from "@/lib/login"
 import { isAvatarId } from "@/lib/profile"
 import { hostedAdmin } from "@/server/hosted/admin"
 import { redirectWithAuth, setProfileAvatarCookie } from "@/server/hosted/auth"
@@ -34,10 +34,12 @@ export async function POST(request: NextRequest) {
     const password = form.get("password")
     if (!username) return redirect("/onboarding?error=username")
     if (avatarId !== null && !isAvatarId(avatarId)) return redirect("/onboarding?error=avatar")
-    if (typeof password !== "string" || [...password].length < minimumPasswordLength || Buffer.byteLength(password) > 72) {
+    if (typeof password !== "string") {
       return redirect("/onboarding?error=length")
     }
     if (isSameInvitationPassword(invitation, password)) return redirect("/onboarding?error=same")
+    const passwordError = newPasswordError(password)
+    if (passwordError) return redirect(`/onboarding?error=${passwordError}`)
     if (password !== form.get("confirmPassword")) return redirect("/onboarding?error=mismatch")
 
     const admin = hostedAdmin()
@@ -47,6 +49,7 @@ export async function POST(request: NextRequest) {
       app_metadata: { afterlight_invitation_id: invitation.id, afterlight_invitation_username: username },
     })
     if (error) {
+      if (error.code === "weak_password") return redirect("/onboarding?error=weak")
       const { data } = await admin.rpc("resolve_login_email", { p_username: username })
       if (typeof data === "string") return redirect("/onboarding?error=taken")
       return redirect("/onboarding?error=unavailable")

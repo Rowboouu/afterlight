@@ -1,6 +1,6 @@
 const loopback = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i
 
-export function localRead(request: Request) {
+export function localRead(request: Pick<Request, "headers">) {
   return loopback.test(request.headers.get("host") ?? "") && request.headers.get("sec-fetch-site") !== "cross-site"
 }
 

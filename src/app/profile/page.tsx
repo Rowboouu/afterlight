@@ -3,7 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import { PasswordForm, UsernameForm } from '@/components/profile/AccountForms';
 import Profile from '@/components/profile/Profile';
 import { Button } from '@/components/ui/button';
-import { minimumPasswordLength } from '@/lib/login';
+import { newPasswordMessages } from '@/lib/login';
 import { getHostedSession } from '@/server/hosted/auth';
 import { hostedMode } from '@/server/hosted/config';
 import { readProfile } from '@/server/hosted/profile';
@@ -15,7 +15,7 @@ const errors: Record<string, string> = {
   username: 'Use 3–30 letters, numbers, or underscores for your username.',
   taken: 'That username is already taken.',
   mismatch: 'The passwords don’t match.',
-  length: `Use at least ${minimumPasswordLength} characters and at most 72 bytes for your password.`,
+  ...newPasswordMessages,
   weak: 'Supabase rejected this password. Try a stronger one.',
   same: 'Choose a password different from your current one.',
   session: 'Use a fresh password reset link and try again.',
@@ -63,7 +63,6 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
           <section className="settings-card" id="password" aria-labelledby="password-heading">
             <div className="settings-card-heading">
               <h2 id="password-heading">{recovery ? 'Reset your password' : 'Password'}</h2>
-              <p>Use at least {minimumPasswordLength} characters.</p>
             </div>
             {!usernameError && message ? (
               <p className="settings-help text-[var(--error)]" role="alert">
