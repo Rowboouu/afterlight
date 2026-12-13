@@ -15,8 +15,9 @@ export function CommunityEpisode({ url, title, autoplay, artwork, onStart }: {
   onStart: () => void;
 }) {
   const [started, setStarted] = useState(false);
+  const isMegaPlay = MEGAPLAY_EPISODE_URL.test(url);
   const flixCloudUrl = flixCloudEmbedUrl(url);
-  if (!MEGAPLAY_EPISODE_URL.test(url) && !flixCloudUrl) {
+  if (!isMegaPlay && !flixCloudUrl) {
     return <div className="video-message" role="status">This community episode link is unsupported.</div>;
   }
 
@@ -35,8 +36,8 @@ export function CommunityEpisode({ url, title, autoplay, artwork, onStart }: {
       title={title}
       src={flixCloudUrl?.toString() ?? url}
       className="absolute inset-0 size-full border-0"
-      referrerPolicy="no-referrer"
-      sandbox="allow-scripts allow-same-origin allow-presentation"
+      referrerPolicy={isMegaPlay ? 'strict-origin-when-cross-origin' : 'no-referrer'}
+      sandbox={isMegaPlay ? undefined : 'allow-scripts allow-same-origin allow-presentation'}
       allow={flixCloudUrl && autoplay ? 'fullscreen; picture-in-picture; autoplay' : 'fullscreen; picture-in-picture'}
       allowFullScreen
     />
