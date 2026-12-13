@@ -659,6 +659,10 @@ test("admin invitations onboard a new account without granting a session before 
   assert.ok(temporaryPassword, "fixture email should include a temporary password")
   assert.match(mailText, /Sign-in email: new-member@example\.test/)
   assert.match(mailText, new RegExp(`Sign in here: ${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/sign-in`))
+  assert.match(webhook.body.html, /<strong>Sign-in email<\/strong><br>new-member@example\.test/)
+  assert.ok(webhook.body.html.includes(`${temporaryPassword}</code>`))
+  assert.ok(webhook.body.html.includes(`href="${base}/sign-in"`))
+  assert.match(webhook.body.html, /<strong>expires in 24 hours<\/strong>/)
   assert.doesNotMatch(JSON.stringify({ location: sent.headers.get("location"), body: await sent.clone().text() }), /fixture shared key/)
 
   inviteWebhookStatus = 200
