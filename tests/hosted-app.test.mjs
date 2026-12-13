@@ -692,6 +692,19 @@ test("admin invitations onboard a new account without granting a session before 
   const onboardingPage = await fetch(base + "/onboarding", { headers: { Cookie: onboardingCookies } })
   assert.equal(onboardingPage.status, 200)
   const onboardingHtml = await onboardingPage.text()
+  const stepper = /<ol\b(?=[^>]*\bclass="[^"]*\bonboarding-stepper\b)[^>]*>([\s\S]*?)<\/ol>/i.exec(onboardingHtml)
+  assert.ok(stepper, "onboarding should render its three-step indicator")
+  const steps = [...stepper[1].matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/gi)]
+  assert.deepEqual(steps.map(([, , content]) => content.replace(/<[^>]+>/g, "").trim()), ["1Account", "2Avatar", "3Password"])
+  assert.ok(/\baria-current="step"/.test(steps[0][1]), "Account should be the initial active step")
+  assert.ok(steps.slice(1).every(([, attributes]) => !/\baria-current=/.test(attributes)), "only the active step should have aria-current")
+  const onboardingForm = [...onboardingHtml.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)]
+    .filter(([, attributes]) => /\baction="\/auth\/onboarding"/.test(attributes) && /\bmethod="post"/i.test(attributes))
+  assert.equal(onboardingForm.length, 1, "onboarding should use one native POST form")
+  for (const step of ["account", "avatar", "password"]) {
+    assert.match(onboardingForm[0][2], new RegExp(`<section\\b(?=[^>]*\\bid="onboarding-step-${step}")[^>]*>`, "i"),
+      `the ${step} panel should remain inside the native form`)
+  }
   assert.match(onboardingHtml, /<input\b(?=[^>]*\bvalue="new-member@example\.test")(?=[^>]*\breadonly\b)[^>]*>/i)
   const avatarRadios = [...onboardingHtml.matchAll(/<input\b[^>]*>/gi)]
     .map(([tag]) => tag)
