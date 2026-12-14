@@ -109,9 +109,23 @@ export function requestAvailability(id: number, malId?: number) {
   schedule()
 }
 
+export function refreshAvailability(id: number, malId: number) {
+  loadStorage()
+  const keys = new Set([...entries.keys(), ...inFlight, availabilityKey(id, malId)])
+  for (const key of keys) {
+    if (!key.startsWith(`${id}:`)) continue
+    const entry = entries.get(key)
+    if (entry) entries.set(key, { ...entry, expiresAt: 0, retryAt: 0 })
+    pending.set(key, { id, malId })
+  }
+  persist()
+  schedule()
+}
+
 async function flush(): Promise<void> {
   const groups = new Map<number, Array<[string, { id: number; malId?: number }]>>()
   for (const pair of pending.entries()) {
+    if (inFlight.has(pair[0])) continue
     const group = groups.get(pair[1].id) ?? []
     group.push(pair)
     groups.set(pair[1].id, group)
@@ -139,6 +153,8 @@ async function flush(): Promise<void> {
       const id = group[0][1].id
       const counts = data.counts?.[String(id)]
       for (const [key] of group) {
+        // A detail check queued a newer read while this request was in flight.
+        if (pending.has(key)) continue
         if (counts && typeof counts === "object") entries.set(key, { counts, expiresAt, retryAt })
         else entries.set(key, { counts: entries.get(key)?.counts, expiresAt: now + FAILURE_BACKOFF, retryAt: now + FAILURE_BACKOFF })
       }
@@ -148,6 +164,7 @@ async function flush(): Promise<void> {
   } catch {
     const retryAt = Date.now() + FAILURE_BACKOFF
     for (const [key] of batchKeys) {
+      if (pending.has(key)) continue
       const existing = entries.get(key)
       entries.set(key, { counts: existing?.counts, expiresAt: existing?.expiresAt ?? retryAt, retryAt })
     }

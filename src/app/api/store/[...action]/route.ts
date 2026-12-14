@@ -133,7 +133,8 @@ export async function GET(request: NextRequest, { params }: Context) {
       if (id === undefined) return invalid("A valid anime ID is required.")
       if (key === "sources" && query.has("provider") && query.get("provider") !== "anivexa") return invalid("A supported provider is required.")
       if (key === "episodes") {
-        return json(query.get("withStatus") === "1" ? await discoverEpisodeAvailability(id) : { episodes: await discoverEpisodes(id) })
+        const options = { waitForRefresh: query.get("waitForRefresh") === "1" }
+        return json(query.get("withStatus") === "1" ? await discoverEpisodeAvailability(id, options) : { episodes: await discoverEpisodes(id, options) })
       }
       const episode = positive(query.get("episode"))
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")

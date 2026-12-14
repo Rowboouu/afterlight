@@ -11,6 +11,7 @@ import { LibraryQuickActions } from './library-quick-actions'
 import { PublisherLinks } from '@/components/playback/PublisherLinks'
 import { useNavigationEntryState } from '@/components/navigation-restoration'
 import { scoreOf, titleOf, yearOf } from './catalog'
+import { refreshAvailability } from './availability-cache'
 
 const episodeLoading = <p className="catalog-state" role="status" aria-busy="true">Loading episodes…</p>
 
@@ -43,8 +44,9 @@ function LiveEpisodePreview({ episode, previews, official, artwork }: { episode:
   return <EpisodePreview episode={episode} preview={use(previews)[episode]} official={official} artwork={artwork} />
 }
 
-function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork }: {
+function EpisodeLinks({ animeId, malId, episodeGrid, previews, officialArtwork, artwork }: {
   animeId: number
+  malId?: number
   episodeGrid: Promise<EpisodeGridData>
   previews?: Promise<EpisodePreviews>
   officialArtwork: Record<number, string>
@@ -63,8 +65,10 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
     const controller = new AbortController()
     const { signal } = controller
     const timer = window.setTimeout(() => {
-      void loadEpisodeAvailability(animeId, signal, attempt > 0).then(episodes => {
-        if (!signal.aborted) setDiscovered(episodes)
+      void loadEpisodeAvailability(animeId, signal, { refresh: attempt > 0, waitForRefresh: true }).then(episodes => {
+        if (signal.aborted) return
+        setDiscovered(episodes)
+        if (malId) refreshAvailability(animeId, malId)
       }).catch(() => {
         if (!signal.aborted) setFailed(true)
       }).finally(() => {
@@ -72,7 +76,7 @@ function EpisodeLinks({ animeId, episodeGrid, previews, officialArtwork, artwork
       })
     }, 0)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [animeId, attempt])
+  }, [animeId, malId, attempt])
 
   function retry() {
     setFailed(false)
@@ -131,6 +135,6 @@ export function AnimeDetails({ anime, episodeGrid, previews, officialArtwork }: 
       <details className="catalog-detail__synopsis"><summary>Synopsis</summary><p className="catalog-detail__description">{synopsis}</p></details>
       <div className="catalog-meta">{anime.startDate&&<span>First aired {anime.startDate}</span>}{Boolean(anime.studios?.length)&&<span>Studio {anime.studios?.join(', ')}</span>}</div></div>
     </div></section>
-    <section className="catalog-section"><div className="catalog-section__head"><h2>Watch episodes</h2></div><Suspense fallback={episodeLoading}><EpisodeLinks animeId={anime.id} episodeGrid={episodeGrid} previews={previews} officialArtwork={officialArtwork} artwork={anime.banner || anime.cover} /></Suspense><PublisherLinks links={anime.publisherLinks} /></section>
+    <section className="catalog-section"><div className="catalog-section__head"><h2>Watch episodes</h2></div><Suspense fallback={episodeLoading}><EpisodeLinks animeId={anime.id} malId={anime.malId} episodeGrid={episodeGrid} previews={previews} officialArtwork={officialArtwork} artwork={anime.banner || anime.cover} /></Suspense><PublisherLinks links={anime.publisherLinks} /></section>
     {anime.characters.length>0&&<section className="catalog-section"><div className="catalog-section__head"><h2>Characters</h2></div><div className="catalog-cast">{anime.characters.map(c=><div className="catalog-cast__item" key={c.id}>{c.image&&<Image src={c.image} alt="" width={74} height={74}/>}<strong>{c.name}</strong>{c.role&&<div className="catalog-notice">{c.role}</div>}</div>)}</div></section>}</>
 }

@@ -19,22 +19,24 @@ export async function loadDeferredAnivexa(animeId: number, episode: number, sign
   return { sources: data.sources ?? [], episodes: data.episodes ?? [] }
 }
 
-const availability = new Map<number, { episodes: number[]; expiresAt: number }>()
+const availability = new Map<number, { episodes: number[]; expiresAt: number; waitedForRefresh: boolean }>()
 const maxLists = 32
 let nextWatch: { animeId: number; episode: number; expiresAt: number; request: WatchRequest } | undefined
 
-export async function loadEpisodeAvailability(animeId: number, signal: AbortSignal, refresh = false): Promise<number[]> {
+export async function loadEpisodeAvailability(animeId: number, signal: AbortSignal, { refresh = false, waitForRefresh = false } = {}): Promise<number[]> {
   signal.throwIfAborted()
   const saved = availability.get(animeId)
-  if (!refresh && saved && saved.expiresAt > Date.now()) return saved.episodes
-  const response = await fetch(`/api/store/episodes?animeId=${animeId}&withStatus=1`, { signal })
+  if (!refresh && saved && saved.expiresAt > Date.now() && (!waitForRefresh || saved.waitedForRefresh)) return saved.episodes
+  const query = new URLSearchParams({ animeId: String(animeId), withStatus: "1" })
+  if (waitForRefresh) query.set("waitForRefresh", "1")
+  const response = await fetch(`/api/store/episodes?${query}`, { signal })
   if (!response.ok) throw new Error('Could not check episode availability')
   const { episodes, status } = await response.json() as { episodes: unknown; status?: SourceAvailability }
   if (status === "unavailable") throw new Error("Episode availability is temporarily unavailable")
   if (!Array.isArray(episodes)) throw new Error('Invalid episode list')
   const numbers = episodes.filter(number => Number.isSafeInteger(number) && number >= 1 && number <= 10_000)
   availability.delete(animeId)
-  availability.set(animeId, { episodes: numbers, expiresAt: Date.now() + 30_000 })
+  availability.set(animeId, { episodes: numbers, expiresAt: Date.now() + 30_000, waitedForRefresh: waitForRefresh })
   if (availability.size > maxLists) {
     const oldest = availability.keys().next()
     if (!oldest.done) availability.delete(oldest.value)
