@@ -2,14 +2,14 @@ import type { CatalogSearchItem, CatalogSearchResult, SearchFilters } from "@/li
 import { getNewlyAiredEpisodes, type NewlyAiredEpisode, type NewlyAiredResult } from "./catalog"
 import { filterAvailableAiredEpisodes } from "./providers"
 
-/** Latest playable episode per series, newest first, from the last seven days. */
-export async function getPlayableNewlyAiredEpisodes(pageLimit: 1 | 4 = 4): Promise<NewlyAiredResult> {
+/** Latest eligible airing per series, newest first, from the last seven days. */
+export async function getNewlyAiredEpisodesForAvailableAnime(pageLimit: 1 | 4 = 4): Promise<NewlyAiredResult> {
   const result = await getNewlyAiredEpisodes(pageLimit)
   if (result.status === "unavailable") return result
-  const playable = await filterAvailableAiredEpisodes(result.items)
+  const eligible = await filterAvailableAiredEpisodes(result.items)
   const seen = new Set<number>()
   const items: NewlyAiredEpisode[] = []
-  for (const item of playable) {
+  for (const item of eligible) {
     const { anime } = item
     if (seen.has(anime.id)) continue
     seen.add(anime.id)
@@ -20,7 +20,7 @@ export async function getPlayableNewlyAiredEpisodes(pageLimit: 1 | 4 = 4): Promi
 
 export async function searchWeeklyCatalog(filters: SearchFilters): Promise<CatalogSearchResult> {
   const page = filters.page ?? 1
-  const result = await getPlayableNewlyAiredEpisodes()
+  const result = await getNewlyAiredEpisodesForAvailableAnime()
   if (result.status === "unavailable") throw new Error("Airing schedule is unavailable")
   const query = filters.q?.toLocaleLowerCase()
   const genre = filters.genre?.toLocaleLowerCase()

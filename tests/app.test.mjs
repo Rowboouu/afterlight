@@ -56,6 +56,7 @@ before(async () => {
   const db = new DatabaseSync(env.ANIME_DB_PATH)
   try {
     const now = Date.now()
+    db.prepare("INSERT INTO anikoto_verified_counts VALUES (?, ?, ?, ?)").run(703, 0, 1, now)
     db.prepare("INSERT INTO anikoto_cache VALUES (?, ?, ?, ?, ?, ?)").run(708, 708, "708", JSON.stringify([
       { number: 8, sub: "https://megaplay.buzz/stream/s-2/708/sub" },
     ]), now, now)
@@ -119,7 +120,7 @@ globalThis.fetch = async (input, init) => {
       const schedules = page === 1 ? [
         scheduled(701, "Fallback Fixture Series", 2, to - 100),
         scheduled(702, "Unavailable Fixture Series", 1, to - 200, { idMal: 2 }),
-        scheduled(703, "Above Count Fixture Series", 2, to - 300, { idMal: 1 }),
+        scheduled(703, "Above Count Fixture Series", 2, to - 300, { idMal: 703 }),
         scheduled(704, "Future Fixture Series", 1, to + 3600),
         scheduled(705, "Adult Fixture Series", 1, to - 400, { isAdult: true }),
         scheduled(706, "Manga Fixture Series", 1, to - 500, { type: "MANGA" }),
@@ -409,23 +410,24 @@ test("concurrent Home reads share one ranking request without fetching episode l
   assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
 })
 
-test("Home lists only available newly aired episodes from AniList page one", async () => {
+test("Home lists newly aired episodes for titles with saved counts or known sources from AniList page one", async () => {
   const response = await req("/")
   assert.equal(response.status, 200)
   const html = (await response.text()).replaceAll("<!-- -->", "")
   assert.ok(html.includes("Newly aired episodes") && html.includes("Fallback Fixture Series"))
-  assert.doesNotMatch(html, /\/watch\/701\/2/, "The older available episode should be used when the newest episode is unavailable")
+  assert.match(html, /href="\/watch\/701\/2"/, "A positive stored AniKoto count admits the latest aired episode even above that count")
   assert.doesNotMatch(html, /\/watch\/(?:719|720)\/1/, "Home should not include page-two-only schedules")
   assert.match(html, /href="\/discover\?airing=week"[^>]*>View all</)
-  assert.match(html, /href="\/watch\/701\/1"/)
+  assert.match(html, /Above Count Fixture Series/)
+  assert.match(html, /href="\/watch\/703\/2"/, "A positive Dub count also admits the latest episode")
   assert.match(html, /href="\/watch\/708\/8"/)
   assert.doesNotMatch(html, /\/watch\/708\/1/)
-  assert.doesNotMatch(html, /Unavailable Fixture Series|Above Count Fixture Series|Future Fixture Series|Adult Fixture Series|Manga Fixture Series|Old Fixture Series/)
+  assert.doesNotMatch(html, /Unavailable Fixture Series|Future Fixture Series|Adult Fixture Series|Manga Fixture Series|Old Fixture Series/)
   const calls = (await readFile(scheduleLog, "utf8")).trim().split(/\r?\n/).map(line => JSON.parse(line))
   assert.deepEqual(calls.map(({ page }) => page), [1], "Home must only fetch schedule page one")
 })
 
-test("Discover applies the weekly airing filter alongside search and paginates playable results", async () => {
+test("Discover applies the weekly airing filter alongside search and paginates eligible results", async () => {
   const first = await req("/api/catalog/search?airing=week")
   assert.equal(first.status, 200)
   const { items, hasNext, lastPage: firstLastPage } = await first.json()
@@ -433,15 +435,18 @@ test("Discover applies the weekly airing filter alongside search and paginates p
   assert.equal(hasNext, true)
   assert.equal(firstLastPage, 2)
   assert.equal(items[0].id, 701)
-  assert.equal(items[0].airedEpisode.episode, 1)
-  assert.equal(items[1].airedEpisode.episode, 8)
-  assert.ok(Number.isSafeInteger(items[1].airedEpisode.airingAt))
-  assert.ok(items.every(({ id }) => id === 701 || id === 708 || id >= 710))
+  assert.equal(items[0].airedEpisode.episode, 2)
+  assert.equal(items[1].id, 703)
+  assert.equal(items[1].airedEpisode.episode, 2)
+  assert.equal(items[2].id, 708)
+  assert.equal(items[2].airedEpisode.episode, 8)
+  assert.ok(Number.isSafeInteger(items[2].airedEpisode.airingAt))
+  assert.ok(items.every(({ id }) => id === 701 || id === 703 || id === 708 || id >= 710))
 
   const next = await req("/api/catalog/search?airing=week&page=2")
   assert.equal(next.status, 200)
   const remaining = await next.json()
-  assert.deepEqual(remaining.items.map(item => item.id), [732, 733, 734])
+  assert.deepEqual(remaining.items.map(item => item.id), [731, 732, 733, 734])
   assert.equal(remaining.hasNext, false)
   assert.equal(remaining.lastPage, 2)
   const calls = (await readFile(scheduleLog, "utf8")).trim().split(/\r?\n/).map(line => JSON.parse(line))

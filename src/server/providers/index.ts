@@ -79,23 +79,25 @@ export async function filterAvailableAiredEpisodes<T extends { anime: Pick<Item,
     const episodes = new Set(results.flatMap(result => result.status === "fulfilled" ? result.value : []))
     for (const episode of cachedOfficialEpisodes(anime.id)) episodes.add(episode)
     for (const episode of cachedAnivexaEpisodes(anime.id)) episodes.add(episode)
-    let total = 0
+    let hasSavedAniKotoCount = false
     try {
       const exact = hosted ? undefined : readCachedAnikotoEpisodes(anime.id, anime.malId)
       if (exact) {
         for (const episode of exact) episodes.add(episode)
-      } else if (anime.malId) {
-        // Use the same sequential episode assumption as the episode grid for summaries.
-        const counts = hosted ? hostedCounts?.get(anime.malId) : readAnikotoAvailability(anime.malId)
-        total = Math.max(counts?.sub ?? 0, counts?.dub ?? 0)
       }
     } catch { /* Keep episodes from other providers if saved AniKoto availability is unavailable. */ }
-    return [anime.id, { episodes, total }] as const
+    if (anime.malId) {
+      try {
+        const counts = hosted ? hostedCounts?.get(anime.malId) : readAnikotoAvailability(anime.malId)
+        hasSavedAniKotoCount = (counts?.sub ?? 0) > 0 || (counts?.dub ?? 0) > 0
+      } catch { /* Keep exact cached episodes if saved AniKoto availability is unavailable. */ }
+    }
+    return [anime.id, { episodes, hasSavedAniKotoCount }] as const
   }))
   const byId = new Map(availability)
   return items.filter(item => {
     const known = byId.get(item.anime.id)
-    return known && (known.episodes.has(item.episode) || item.episode <= known.total)
+    return known && (known.hasSavedAniKotoCount || known.episodes.has(item.episode))
   })
 }
 

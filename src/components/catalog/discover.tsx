@@ -150,7 +150,7 @@ export function Discover() {
       <div className="discover__results-heading">
         <div>
           <h2>{filters.q ? `Results for “${filters.q}”` : weekly ? weeklyLabel : 'Browse titles'}</h2>
-          {weekly && <p>Latest playable episode per series from the past 7 days.</p>}
+          {weekly && <p>Latest episode aired in the past 7 days for series with recorded AniKoto episodes or a known playback source.</p>}
         </div>
         {!loading && !error && items.length > 0 && <span>{items.length} {items.length === 1 ? 'title' : 'titles'} on this page</span>}
       </div>
