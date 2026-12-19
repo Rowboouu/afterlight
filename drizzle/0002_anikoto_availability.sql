@@ -20,3 +20,8 @@ CREATE TABLE IF NOT EXISTS anikoto_request_slots (
   requested_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS anikoto_request_slots_time_idx ON anikoto_request_slots(requested_at);
+CREATE TABLE IF NOT EXISTS anikoto_background_slots (requested_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS anikoto_recent_refresh (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  started_at INTEGER NOT NULL
+);

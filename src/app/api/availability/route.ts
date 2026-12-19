@@ -12,13 +12,15 @@ export const runtime = "nodejs"
 
 const DAILY_PUBLISH_UTC_HOUR = 19
 const STALE_RETRY_MS = 5 * 60_000
+const BADGE_CACHE_MS = 5 * 60_000
 
 function availabilityExpiresAt(now: number, publishedAt: number | undefined): number {
   const date = new Date(now)
   const boundary = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), DAILY_PUBLISH_UTC_HOUR)
   const currentCycleBoundary = now >= boundary ? boundary : boundary - 24 * 60 * 60_000
   if (publishedAt === undefined || publishedAt < currentCycleBoundary) return now + STALE_RETRY_MS
-  return now >= boundary ? boundary + 24 * 60 * 60_000 : boundary
+  const dailyBoundary = now >= boundary ? boundary + 24 * 60 * 60_000 : boundary
+  return Math.min(now + BADGE_CACHE_MS, dailyBoundary)
 }
 
 export async function GET(request: NextRequest) {

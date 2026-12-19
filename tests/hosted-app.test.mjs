@@ -156,9 +156,9 @@ before(async () => {
       }]))
       if (pathname === "/rest/v1/anikoto_summary_snapshot") {
         calls.push({ summaryMalIds: url.searchParams.get("mal_id") })
-        return response.end('[{"mal_id":64340,"sub_count":11,"dub_count":2}]')
+        return response.end('[{"mal_id":64340,"sub_count":11,"dub_count":2,"changed_at":200}]')
       }
-      if (pathname === "/rest/v1/anikoto_verified_counts") return response.end("[]")
+      if (pathname === "/rest/v1/anikoto_verified_counts") return response.end('[{"mal_id":64340,"sub_count":8,"dub_count":1,"checked_at":100}]')
       if (pathname === "/rest/v1/anikoto_sync_control") {
         const lastCycle = new Date()
         lastCycle.setUTCHours(19, 0, 0, 0)
@@ -485,13 +485,12 @@ test("hosted theme sync persists independently from playback settings", async ()
   assert.deepEqual(await (await fetch(themeUrl, { headers: { Cookie: cookie } })).json(), { theme: "dark" })
 })
 
-test("hosted availability resolves cached MAL IDs and expires at the Manila sync boundary", async () => {
+test("hosted availability resolves cached MAL IDs and refreshes badges within five minutes", async () => {
   const response = await fetch(base + "/api/availability?ids=64340,2:2", { headers: { Cookie: cookie } })
   assert.equal(response.status, 200)
   const { counts, expiresAt } = await response.json()
   assert.deepEqual(counts, { 64340: { sub: 11, dub: 2 }, 2: { sub: null, dub: null } })
-  assert.ok(expiresAt > Date.now() && expiresAt <= Date.now() + 86_400_000)
-  assert.equal(expiresAt % 86_400_000, 19 * 3_600_000)
+  assert.ok(expiresAt > Date.now() && expiresAt <= Date.now() + 5 * 60_000)
 })
 
 test("hosted playback merges AniKoto and compatible wrapper sources", async () => {

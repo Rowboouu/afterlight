@@ -49,6 +49,7 @@ before(async () => {
   await db.exec(await readFile(new URL("../supabase/migrations/202612120002_library_read_queries.sql", import.meta.url), "utf8"))
   await db.exec(await readFile(new URL("../supabase/migrations/202612120003_validate_account_data.sql", import.meta.url), "utf8"))
   await db.exec(await readFile(new URL("../supabase/migrations/202612130001_account_invitations.sql", import.meta.url), "utf8"))
+  await db.exec(await readFile(new URL("../supabase/migrations/202612140001_anikoto_background_slots.sql", import.meta.url), "utf8"))
   await db.exec("insert into public.account_usernames values ('00000000-0000-0000-0000-000000000007', 'already_set'), ('00000000-0000-0000-0000-000000000009', 'reserved_1')")
 })
 
@@ -295,6 +296,41 @@ test("cloud cron lease is service-only, fences expired owners, and publishes onc
     await db.exec("select public.replace_anikoto_summary('[{\"mal_id\":30,\"sub_count\":2,\"dub_count\":0}]', 1700086400010)")
     assert.equal((await db.query("select public.finish_anikoto_cron_sync('tomorrow', '[{\"mal_id\":40,\"sub_count\":1,\"dub_count\":0}]', 1700086400020) as ok")).rows[0].ok, false)
     assert.deepEqual((await db.query("select mal_id from anikoto_summary_snapshot")).rows, [{ mal_id: 30 }])
+  } finally {
+    await db.exec("reset role")
+  }
+})
+
+test("Anikoto background request slots yield capacity to foreground and refresh claims are global", async () => {
+  assert.deepEqual((await db.query("select has_function_privilege('service_role', 'public.take_anikoto_background_request_slot(bigint)', 'execute') as service_slot, has_function_privilege('authenticated', 'public.take_anikoto_background_request_slot(bigint)', 'execute') as user_slot, has_function_privilege('service_role', 'public.claim_anikoto_recent_refresh(bigint)', 'execute') as service_refresh, has_function_privilege('anon', 'public.claim_anikoto_recent_refresh(bigint)', 'execute') as anon_refresh")).rows[0], {
+    service_slot: true, user_slot: false, service_refresh: true, anon_refresh: false,
+  })
+  await db.exec("set role service_role")
+  try {
+    const now = 1900000000000
+    assert.equal((await db.query("select public.claim_anikoto_recent_refresh($1) as ok", [now])).rows[0].ok, true)
+    assert.equal((await db.query("select public.claim_anikoto_recent_refresh($1) as ok", [now + 1])).rows[0].ok, false)
+    assert.equal((await db.query("select public.claim_anikoto_recent_refresh($1) as ok", [now + 120000])).rows[0].ok, true)
+    await assert.rejects(db.query("select public.claim_anikoto_recent_refresh(0)"), { code: "22023" })
+
+    for (let index = 0; index < 4; index++) {
+      assert.equal((await db.query("select public.take_anikoto_background_request_slot($1) as ok", [now + index])).rows[0].ok, true)
+    }
+    assert.equal((await db.query("select public.take_anikoto_background_request_slot($1) as ok", [now + 4])).rows[0].ok, false)
+    // When the background slots expire, foreground demand can still reserve the remaining capacity.
+    const nextWindow = now + 120_004
+    for (let index = 0; index < 36; index++) {
+      assert.equal((await db.query("select public.take_anikoto_request_slot($1) as ok", [nextWindow])).rows[0].ok, true)
+    }
+    assert.equal((await db.query("select public.take_anikoto_background_request_slot($1) as ok", [nextWindow])).rows[0].ok, false)
+    for (let index = 36; index < 54; index++) {
+      assert.equal((await db.query("select public.take_anikoto_request_slot($1) as ok", [nextWindow])).rows[0].ok, true)
+    }
+    assert.equal((await db.query("select public.take_anikoto_request_slot($1) as ok", [nextWindow])).rows[0].ok, false)
+
+    // Expired foreground and background slots are removed together after the rolling window.
+    assert.equal((await db.query("select public.take_anikoto_background_request_slot($1) as ok", [nextWindow + 120_000])).rows[0].ok, true)
+    assert.deepEqual((await db.query("select count(*)::int as total, count(*) filter (where is_background)::int as background from public.anikoto_request_slots")).rows[0], { total: 1, background: 1 })
   } finally {
     await db.exec("reset role")
   }

@@ -1,13 +1,17 @@
 import type { EpisodeAudioCounts } from '../../lib/contracts.ts'
 import { sqlite } from './db.ts'
 
-type CountsRow = { sub: number | null; dub: number | null }
+type CountsRow = { sub: number | null; dub: number | null; checkedAt?: number; changedAt?: number }
 let heldLeaseUntil: number | undefined
 
 export function readAnikotoAvailability(malId: number): EpisodeAudioCounts | undefined {
-  const verified = sqlite.prepare('SELECT sub_count AS sub, dub_count AS dub FROM anikoto_verified_counts WHERE mal_id = ?').get(malId) as CountsRow | undefined
-  if (verified) return verified
-  return sqlite.prepare('SELECT sub_count AS sub, dub_count AS dub FROM anikoto_summary_snapshot WHERE mal_id = ?').get(malId) as CountsRow | undefined
+  const verified = sqlite.prepare('SELECT sub_count AS sub, dub_count AS dub, checked_at AS checkedAt FROM anikoto_verified_counts WHERE mal_id = ?').get(malId) as CountsRow | undefined
+  const summary = sqlite.prepare('SELECT sub_count AS sub, dub_count AS dub, changed_at AS changedAt FROM anikoto_summary_snapshot WHERE mal_id = ?').get(malId) as CountsRow | undefined
+  if (!verified) return summary
+  if (!summary) return verified
+  const newer = verified.checkedAt! >= summary.changedAt! ? verified : summary
+  const older = newer === verified ? summary : verified
+  return { sub: newer.sub ?? older.sub, dub: newer.dub ?? older.dub }
 }
 
 export function writeVerifiedAnikotoCounts(malId: number, counts: EpisodeAudioCounts, checkedAt: number): void {
@@ -40,14 +44,29 @@ export function lastAnikotoSummarySync(): number | undefined {
   return row?.syncedAt ?? undefined
 }
 
-export function takeAnikotoRequestSlot(now = Date.now()): boolean {
+export function claimAnikotoRecentRefresh(now: number): boolean {
+  return sqlite.prepare(`INSERT INTO anikoto_recent_refresh (id, started_at) VALUES (1, ?)
+    ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at
+    WHERE anikoto_recent_refresh.started_at <= excluded.started_at - 120000`).run(now).changes === 1;
+}
+
+export function takeAnikotoRequestSlot(now = Date.now(), background = false): boolean {
   sqlite.exec('BEGIN IMMEDIATE')
   try {
     sqlite.prepare('DELETE FROM anikoto_request_slots WHERE requested_at <= ?').run(now - 120_000)
     const count = sqlite.prepare('SELECT COUNT(*) AS count FROM anikoto_request_slots').get() as { count: number }
-    if (count.count >= 54) {
+    if (count.count >= (background ? 36 : 54)) {
       sqlite.exec('COMMIT')
       return false
+    }
+    if (background) {
+      sqlite.prepare('DELETE FROM anikoto_background_slots WHERE requested_at <= ?').run(now - 120_000)
+      const backgroundCount = sqlite.prepare('SELECT COUNT(*) AS count FROM anikoto_background_slots').get() as { count: number }
+      if (backgroundCount.count >= 4) {
+        sqlite.exec('COMMIT')
+        return false
+      }
+      sqlite.prepare('INSERT INTO anikoto_background_slots (requested_at) VALUES (?)').run(now)
     }
     sqlite.prepare('INSERT INTO anikoto_request_slots (requested_at) VALUES (?)').run(now)
     sqlite.exec('COMMIT')

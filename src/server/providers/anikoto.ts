@@ -1,11 +1,12 @@
 import type { EpisodeAudioCounts, Source } from '@/lib/contracts'
 import { after } from 'next/server'
-import { getAnimeIdentity } from '../catalog'
-import { anikotoSummaryChangedSince, takeAnikotoRequestSlot, writeVerifiedAnikotoCounts } from '../library/anikoto-availability'
+import { getAnimeIdentity, type NewlyAiredEpisode } from '../catalog'
+import { anikotoSummaryChangedSince, claimAnikotoRecentRefresh, takeAnikotoRequestSlot, writeVerifiedAnikotoCounts } from '../library/anikoto-availability'
 import { readAnikotoCache, sqlite, writeAnikotoCache, type AnikotoCacheRow } from '../library/db'
 import { hostedMode } from '../hosted/config'
-import { getHostedEpisodeCache, hostedSummaryChangedSince, saveHostedAnikotoCheck, takeHostedAnikotoRequestSlot } from '../hosted/anikoto'
+import { claimHostedAnikotoRecentRefresh, getHostedEpisodeCache, getHostedEpisodeCaches, hostedSummaryChangedSince, saveHostedAnikotoCheck, takeHostedAnikotoRequestSlot } from '../hosted/anikoto'
 import { readBoundedJson } from '../bounded-upstream'
+import { parseSummaryPage, summaryFeedUrl, summaryPageSize } from './anikoto-summary-feed'
 
 const searchUrl = 'https://anikototvapi.vercel.app/api/search?keyword='
 const apiBase = 'https://anikotoapi.site/series/'
@@ -19,6 +20,11 @@ const maxCacheEntries = 32
 const maxTitles = 5
 const maxRequests = 8
 let seriesRetryAt = 0
+let nextRecentRefreshAt = 0
+const recentWindowMs = 48 * 60 * 60_000
+const recentRetryMs = 10 * 60_000
+const recentVerifiedRetryMs = 60 * 60_000
+const recentAttempts = new Map<number, number>()
 
 interface ApiEpisode {
   number?: unknown
@@ -27,6 +33,7 @@ interface ApiEpisode {
 interface EpisodeData { number: number; sub?: string; dub?: string }
 interface SeriesCandidate { animeId: string; title: string; japaneseTitle: string }
 interface CachedEpisodes { expiresAt: number; episodes: EpisodeData[] | undefined; refreshFailed?: boolean; unavailable?: boolean }
+class AnikotoRateLimitError extends Error {}
 
 const cache = new Map<number, CachedEpisodes>()
 const pending = new Map<number, Promise<EpisodeData[] | undefined>>()
@@ -119,22 +126,26 @@ function titleScore(candidate: SeriesCandidate, titles: string[]) {
   return score
 }
 
-async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> {
+async function fetchJson(url: string, signal: AbortSignal, background = false): Promise<unknown> {
   signal.throwIfAborted()
   const isSeries = url.startsWith(apiBase)
-  if (isSeries && (Date.now() < seriesRetryAt || !(hostedMode() ? await takeHostedAnikotoRequestSlot() : takeAnikotoRequestSlot()))) {
-    throw new Error('Anikoto episode lookup is rate-limited')
+  const usesSharedLimit = isSeries || background
+  if (usesSharedLimit && (Date.now() < seriesRetryAt || !(hostedMode()
+    ? await takeHostedAnikotoRequestSlot(Date.now(), background)
+    : takeAnikotoRequestSlot(Date.now(), background)))) {
+    throw new AnikotoRateLimitError('Anikoto episode lookup is rate-limited')
   }
   const response = await fetch(url, {
     signal,
     headers: { accept: 'application/json' },
     redirect: 'error',
   })
-  if (isSeries && response.status === 429) {
+  if (usesSharedLimit && response.status === 429) {
     const retryAfter = response.headers.get('retry-after')
     const numeric = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1_000 : NaN
     const until = Number.isFinite(numeric) ? Date.now() + numeric : Date.parse(retryAfter ?? '')
     seriesRetryAt = Number.isFinite(until) ? Math.max(Date.now() + 1_000, until) : Date.now() + 120_000
+    throw new AnikotoRateLimitError('Anikoto returned HTTP 429')
   }
   if (!response.ok) throw new Error(`Anikoto returned ${response.status}`)
   return readBoundedJson(response, isSeries ? maxSeriesResponseBytes : maxSearchResponseBytes, 'Anikoto response too large or invalid')
@@ -234,6 +245,71 @@ async function saveVerifiedEpisodes(animeId: number, malId: number, seriesId: st
   boundedCacheSet(animeId, { episodes, expiresAt: checkedAt + cacheTtlMs })
 }
 
+/** Refresh recent airings after Home renders. A batch uses at most four shared request slots. */
+export async function refreshRecentlyAiredAnikoto(items: readonly NewlyAiredEpisode[]) {
+  const now = Date.now()
+  if (now < nextRecentRefreshAt || now < seriesRetryAt) return
+
+  const recent = new Map<number, { animeId: number; malId: number; episode: number; airedAt: number }>()
+  for (const { anime, episode, airingAt } of items) {
+    const airedAt = airingAt * 1000
+    if (anime.malId && airedAt >= now - recentWindowMs && !recent.has(anime.id)) {
+      recent.set(anime.id, { animeId: anime.id, malId: anime.malId, episode, airedAt })
+    }
+  }
+  if (!recent.size) return
+  nextRecentRefreshAt = now + 120_000
+  const hosted = hostedMode()
+  if (!(hosted ? await claimHostedAnikotoRecentRefresh(now) : claimAnikotoRecentRefresh(now))) return
+
+  for (const [id, triedAt] of recentAttempts) if (now - triedAt >= recentRetryMs) recentAttempts.delete(id)
+  const caches = hosted ? await getHostedEpisodeCaches([...recent.keys()]) : undefined
+  const candidates = [...recent.values()].flatMap(item => {
+    const row = hosted ? caches?.get(item.animeId) : readAnikotoCache(item.animeId)
+    const saved = row?.malId === item.malId && /^[1-9]\d{0,11}$/.test(row.seriesId) ? row : undefined
+    const checkedAt = saved?.checkedAt ?? 0
+    const known = Boolean(storedEpisodes(saved)?.some(entry => entry.number === item.episode))
+    const retryMs = known ? recentVerifiedRetryMs : recentRetryMs
+    if (pending.has(item.animeId) || recentAttempts.has(item.animeId) ||
+      now - checkedAt < cacheTtlMs || (checkedAt >= item.airedAt && now - checkedAt < retryMs)) return []
+    return [{ ...item, known, checkedAt, seriesId: saved?.seriesId }]
+  }).sort((a, b) => Number(a.known) - Number(b.known) || a.checkedAt - b.checkedAt)
+  if (!candidates.length) return
+
+  const signal = AbortSignal.timeout(timeoutMs)
+  const seriesByMalId = new Map<number, string>()
+  let remaining = 4
+  if (candidates.some(item => !item.seriesId)) {
+    remaining--
+    try {
+      const payload = await fetchJson(`${summaryFeedUrl}?page=1&per_page=${summaryPageSize}`, signal, true)
+      for (const row of parseSummaryPage(payload, 1).rows) {
+        if (row.malId && !seriesByMalId.has(row.malId)) seriesByMalId.set(row.malId, String(row.providerId))
+      }
+    } catch (error) {
+      if (error instanceof AnikotoRateLimitError) return
+    }
+  }
+
+  for (const item of candidates) {
+    if (!remaining || signal.aborted || Date.now() < seriesRetryAt) break
+    const seriesId = seriesByMalId.get(item.malId) ?? item.seriesId
+    if (!seriesId || !/^[1-9]\d{0,11}$/.test(seriesId) || pending.has(item.animeId)) continue
+    remaining--
+    let episodes: EpisodeData[] | undefined
+    try {
+      const payload = await fetchJson(`${apiBase}${seriesId}`, signal, true)
+      episodes = parseVerifiedEpisodes(payload, item.malId)
+    } catch (error) {
+      if (error instanceof AnikotoRateLimitError) break
+    }
+    recentAttempts.set(item.animeId, now)
+    if (episodes && !pending.has(item.animeId)) {
+      await saveVerifiedEpisodes(item.animeId, item.malId, seriesId, episodes)
+    }
+  }
+}
+
 function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined, stale: EpisodeData[] | undefined) {
   const existing = pending.get(animeId)
   if (existing) return existing
@@ -269,7 +345,8 @@ async function loadEpisodes(animeId: number, waitForRefresh = false, requestedEp
   // Watch source lookups can use a fresh process-local result directly. Detail
   // discovery opts into waitForRefresh and still checks the persisted summary
   // marker before reusing that result.
-  if (!waitForRefresh && cached && cached.expiresAt > now) return cachedEpisodes(cached)
+  if (!waitForRefresh && cached && cached.expiresAt > now &&
+    (requestedEpisode === undefined || cached.episodes?.some(item => item.number === requestedEpisode))) return cachedEpisodes(cached)
   let read = storedReads.get(animeId)
   if (!read) {
     read = Promise.resolve().then(async () => {
@@ -284,7 +361,10 @@ async function loadEpisodes(animeId: number, waitForRefresh = false, requestedEp
   }
   const { persisted, summaryChanged } = await read
   const currentCached = cache.get(animeId)
-  if (currentCached && currentCached.expiresAt > Date.now() && (!summaryChanged || currentCached.refreshFailed)) return cachedEpisodes(currentCached)
+  if (currentCached && currentCached.expiresAt > Date.now() && (!summaryChanged || currentCached.refreshFailed)) {
+    const cachedAt = currentCached.expiresAt - (currentCached.refreshFailed ? failureTtlMs : cacheTtlMs)
+    if (!persisted || persisted.checkedAt <= cachedAt) return cachedEpisodes(currentCached)
+  }
   if (currentCached) cache.delete(animeId)
 
   const age = persisted ? now - persisted.checkedAt : Infinity

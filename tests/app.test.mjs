@@ -47,6 +47,7 @@ before(async () => {
     AFTERLIGHT_TEST_UPSTREAM_LOG: upstreamLog,
     AFTERLIGHT_TEST_SCHEDULE_LOG: scheduleLog,
     AFTERLIGHT_TEST_STREAM_RELEASE: join(scratch, "stream-release"),
+    AFTERLIGHT_TEST_RECENT_RELEASE: join(scratch, "recent-release"),
     NEXT_TELEMETRY_DISABLED: "1",
     __NEXT_PRIVATE_STANDALONE_CONFIG: JSON.stringify(config),
   }
@@ -87,6 +88,11 @@ globalThis.fetch = async (input, init) => {
   }
   if (url.startsWith("https://anikotoapi.site/recent-anime?")) {
     const page = Number(new URL(url).searchParams.get("page"))
+    if (process.argv[1].includes("next")) {
+      appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "recent:" + page + "\\n")
+      return Response.json({ ok: true, pagination: { page, per_page: 100, total: 1, total_pages: 1 },
+        data: [{ id: 1001, mal_id: 2, is_sub: 1, is_dub: 0 }] })
+    }
       appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "summary:" + page + "\\n")
     const data = page === 1 ? [
       { id: 1000, mal_id: "1", is_sub: 1, is_dub: process.env.AFTERLIGHT_TEST_CHANGED_SUMMARY === "1" ? 3 : 0 },
@@ -187,6 +193,11 @@ globalThis.fetch = async (input, init) => {
   if (url === "https://anikotoapi.site/series/1571") {
     appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "series\\n")
     return Response.json(series(1, 222))
+  }
+  if (url === "https://anikotoapi.site/series/1001") {
+    appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "recent-series\\n")
+    while (!existsSync(process.env.AFTERLIGHT_TEST_RECENT_RELEASE)) await wait(20, undefined, { signal: init.signal })
+    return Response.json(series(2, 333))
   }
   return originalFetch(input, init)
 }
@@ -384,7 +395,7 @@ test("automatic Anikoto lookup uses title search then confirms exact MAL ID befo
   assert.deepEqual((await checked.json()).counts, { 1: { sub: 1, dub: 1 }, 1000000001: { sub: 1, dub: 1 } })
 })
 
-test("concurrent Home reads share one ranking request without fetching episode lists or the summary feed", async () => {
+test("concurrent Home reads share ranking and refresh recent availability after rendering", async () => {
   const before = await readFile(upstreamLog, "utf8")
   const [home, parallel] = await Promise.all([req("/"), req("/")])
   assert.equal(home.status, 200)
@@ -395,6 +406,8 @@ test("concurrent Home reads share one ranking request without fetching episode l
   assert.match(html, /26 expected/)
   assert.match(html, /Top Anime/)
   assert.match(otherHtml, /Top Anime/)
+  assert.doesNotMatch(html, /\/watch\/702\/1/)
+  assert.doesNotMatch(otherHtml, /\/watch\/702\/1/)
   assert.match(html, />Day</)
   assert.match(html, />Week</)
   assert.match(html, />Month</)
@@ -403,11 +416,22 @@ test("concurrent Home reads share one ranking request without fetching episode l
   assert.match(panel, /aria-label="Subbed episodes: 12, dubbed episodes: 8/)
   assert.match(panel, /href="\/discover\?q=Outside(?:%20|\+)Catalog"/)
   assert.doesNotMatch(html, /Official full episodes|Japanese animation from the Commons|Continue watching|#official-episodes/)
-  assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
+  await writeFile(testEnv.AFTERLIGHT_TEST_RECENT_RELEASE, "")
+  const db = new DatabaseSync(testEnv.ANIME_DB_PATH)
+  try {
+    const verified = db.prepare("SELECT sub_count, dub_count FROM anikoto_verified_counts WHERE mal_id = 2")
+    for (let attempt = 0; attempt < 100 && !verified.get(); attempt++) await delay(25)
+    assert.deepEqual({ ...verified.get() }, { sub_count: 1, dub_count: 1 })
+  } finally {
+    db.close()
+  }
   const cached = await req("/")
   assert.equal(cached.status, 200)
-  assert.match(await cached.text(), /Top Anime/)
-  assert.equal(await readFile(upstreamLog, "utf8"), before + "top-ten\n")
+  const updated = await cached.text()
+  assert.match(updated, /Top Anime/)
+  assert.match(updated, /\/watch\/702\/1/)
+  assert.deepEqual((await readFile(upstreamLog, "utf8")).slice(before.length).trim().split("\n").sort(),
+    ["recent-series", "recent:1", "top-ten"])
 })
 
 test("Home lists newly aired episodes for titles with saved counts or known sources from AniList page one", async () => {
@@ -422,7 +446,7 @@ test("Home lists newly aired episodes for titles with saved counts or known sour
   assert.match(html, /href="\/watch\/703\/2"/, "A positive Dub count also admits the latest episode")
   assert.match(html, /href="\/watch\/708\/8"/)
   assert.doesNotMatch(html, /\/watch\/708\/1/)
-  assert.doesNotMatch(html, /Unavailable Fixture Series|Future Fixture Series|Adult Fixture Series|Manga Fixture Series|Old Fixture Series/)
+  assert.doesNotMatch(html, /Future Fixture Series|Adult Fixture Series|Manga Fixture Series|Old Fixture Series/)
   const calls = (await readFile(scheduleLog, "utf8")).trim().split(/\r?\n/).map(line => JSON.parse(line))
   assert.deepEqual(calls.map(({ page }) => page), [1], "Home must only fetch schedule page one")
 })
@@ -436,17 +460,18 @@ test("Discover applies the weekly airing filter alongside search and paginates e
   assert.equal(firstLastPage, 2)
   assert.equal(items[0].id, 701)
   assert.equal(items[0].airedEpisode.episode, 2)
-  assert.equal(items[1].id, 703)
-  assert.equal(items[1].airedEpisode.episode, 2)
-  assert.equal(items[2].id, 708)
-  assert.equal(items[2].airedEpisode.episode, 8)
-  assert.ok(Number.isSafeInteger(items[2].airedEpisode.airingAt))
-  assert.ok(items.every(({ id }) => id === 701 || id === 703 || id === 708 || id >= 710))
+  assert.equal(items[1].id, 702)
+  assert.equal(items[2].id, 703)
+  assert.equal(items[2].airedEpisode.episode, 2)
+  assert.equal(items[3].id, 708)
+  assert.equal(items[3].airedEpisode.episode, 8)
+  assert.ok(Number.isSafeInteger(items[3].airedEpisode.airingAt))
+  assert.ok(items.every(({ id }) => id === 701 || id === 702 || id === 703 || id === 708 || id >= 710))
 
   const next = await req("/api/catalog/search?airing=week&page=2")
   assert.equal(next.status, 200)
   const remaining = await next.json()
-  assert.deepEqual(remaining.items.map(item => item.id), [731, 732, 733, 734])
+  assert.deepEqual(remaining.items.map(item => item.id), [730, 731, 732, 733, 734])
   assert.equal(remaining.hasNext, false)
   assert.equal(remaining.lastPage, 2)
   const calls = (await readFile(scheduleLog, "utf8")).trim().split(/\r?\n/).map(line => JSON.parse(line))
@@ -488,13 +513,15 @@ test("Home availability reads the SQLite snapshot without reaching Anikoto", asy
   ])
   assert.equal(first.status, 200)
   assert.equal(second.status, 200)
-  const counts = { 1: { sub: 1, dub: 1 }, 2: { sub: 0, dub: 0 }, 987: { sub: null, dub: null } }
+  const counts = { 1: { sub: 1, dub: 1 }, 2: { sub: 1, dub: 1 }, 987: { sub: null, dub: null } }
   assert.deepEqual((await first.json()).counts, { ...counts, 91000: { sub: 7, dub: null }, "-1": { sub: null, dub: null } })
   const now = Date.now()
   const boundary = new Date(now)
   boundary.setUTCHours(19, 0, 0, 0)
   if (+boundary <= now) boundary.setUTCDate(boundary.getUTCDate() + 1)
-  assert.deepEqual(await second.json(), { counts, expiresAt: +boundary })
+  const { counts: secondCounts, expiresAt } = await second.json()
+  assert.deepEqual(secondCounts, counts)
+  assert.ok(expiresAt > now - 5000 && expiresAt <= Math.min(now + 5 * 60_000, +boundary))
   assert.equal(await readFile(upstreamLog, "utf8"), before)
   const ids = Array.from({ length: 129 }, (_, index) => index + 1)
   const batch = await req(`/api/availability?ids=${ids.slice(0, 128).join(",")}`)
@@ -538,7 +565,7 @@ test("daily sync preserves checked counts and the last complete snapshot", async
     const summary = db.prepare("SELECT dub_count AS dub, changed_at AS changed FROM anikoto_summary_snapshot WHERE mal_id = ?")
     assert.equal(summary.get(1).dub, 3)
     assert.equal(summary.get(2).changed, firstTime)
-    assert.deepEqual((await (await req("/api/availability?ids=1:1")).json()).counts, { 1: { sub: 1, dub: 1 } })
+    assert.deepEqual((await (await req("/api/availability?ids=1:1")).json()).counts, { 1: { sub: 1, dub: 3 } })
 
     const beforeDetail = await readFile(upstreamLog, "utf8")
     const page = await req("/anime/1")

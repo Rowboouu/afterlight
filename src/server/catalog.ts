@@ -222,7 +222,8 @@ const loadFirstAiringPage = unstable_cache(fetchFirstAiringPage.bind(null),
   ["newly-aired-first-page-v1"], { revalidate: 300 })
 
 export function getNewlyAiredEpisodes(pageLimit: 1 | 4 = 4): Promise<NewlyAiredResult> {
-  return cached("newly-aired-page:1", 300, loadFirstAiringPage).then<NewlyAiredResult>(async firstPage => {
+  // Coalesce local reads without retaining a stale background-revalidation result for another five minutes.
+  return cached("newly-aired-page:1", 15, loadFirstAiringPage).then<NewlyAiredResult>(async firstPage => {
     const schedules = [...firstPage.airingSchedules]
     if (pageLimit > 1 && firstPage.pageInfo.hasNextPage === true) {
       for (let page = 2; page <= pageLimit; page++) {

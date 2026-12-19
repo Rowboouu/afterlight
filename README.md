@@ -85,6 +85,8 @@ Open **Afterlight → Settings → Invitations** and enter the invitee's email. 
 
 The workflow downloads the feed one page at a time, shares the site's Anikoto request limit, and publishes the refreshed snapshot only after every page passes validation. If a page fails, Home keeps the last complete snapshot. [Vercel Workflow](https://vercel.com/workflows)
 
+Home also checks recent AniList airings for AniKoto availability after sending the page. Each deployment can start one check every two minutes, with up to four background requests in that window. Background requests yield when the shared window reaches 36 requests so episode opens can use the remaining capacity. Later Home visits can use the saved results, and visible count badges refresh within five minutes. On hosted installations, apply `202612140001_anikoto_background_slots.sql` before deploying these checks.
+
 ### Hosted episode previews
 
 Hosted anime details render cached AniZip thumbnail URLs from Supabase. After sending the page, Afterlight checks whether that title needs a refresh and claims it for a background lookup. New titles and newer episode-count data can make a title eligible, subject to its cooldown. The daily schedule refreshes counts. Local mode fetches preview metadata on demand as before.

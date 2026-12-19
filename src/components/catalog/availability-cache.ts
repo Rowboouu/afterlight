@@ -2,8 +2,8 @@ import type { EpisodeAudioCounts } from "@/lib/contracts"
 
 type CacheEntry = { counts?: EpisodeAudioCounts; expiresAt: number; retryAt: number }
 type Listener = () => void
-const STORAGE_KEY = "afterlight:episode-availability:v1"
-const DEFAULT_TTL = 6 * 60 * 60 * 1000
+const STORAGE_KEY = "afterlight:episode-availability:v2"
+const DEFAULT_TTL = 5 * 60 * 1000
 const FAILURE_BACKOFF = 5 * 60 * 1000
 const entries = new Map<string, CacheEntry>()
 const listeners = new Set<Listener>()

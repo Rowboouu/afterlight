@@ -3,7 +3,7 @@ import type { EpisodeAudioCounts } from '@/lib/contracts'
 import { hostedAdmin } from './admin'
 import type { AnikotoCacheRow } from '../library/db'
 
-type CountRow = { mal_id: number; sub_count: number | null; dub_count: number | null }
+type CountRow = { mal_id: number; sub_count: number | null; dub_count: number | null; changed_at?: number; checked_at?: number }
 type HostedCache = { mal_id: number; series_id: string; episodes_json: unknown; checked_at: number }
 
 export async function getHostedCachedMalIds(animeIds: readonly number[]): Promise<Map<number, number>> {
@@ -34,19 +34,22 @@ export async function getHostedAvailability(malIds: readonly number[]) {
   const counts = new Map<number, EpisodeAudioCounts>()
   if (!ids.length) return counts
   const supabase = hostedAdmin()
-  const fields = 'mal_id,sub_count,dub_count'
+  const fields = 'mal_id,sub_count,dub_count,changed_at'
   const [summary, verified] = await Promise.all([
     supabase.from('anikoto_summary_snapshot').select(fields).in('mal_id', ids),
-    supabase.from('anikoto_verified_counts').select(fields).in('mal_id', ids),
+    supabase.from('anikoto_verified_counts').select('mal_id,sub_count,dub_count,checked_at').in('mal_id', ids),
   ])
   if (summary.error) throw summary.error
   if (verified.error) throw verified.error
-  for (const row of [...summary.data, ...verified.data] as CountRow[]) {
-    const previous = counts.get(row.mal_id)
-    counts.set(row.mal_id, {
-      sub: row.sub_count ?? previous?.sub ?? null,
-      dub: row.dub_count ?? previous?.dub ?? null,
-    })
+  const summaries = new Map((summary.data as CountRow[]).map(row => [row.mal_id, row]))
+  const verifiedRows = new Map((verified.data as CountRow[]).map(row => [row.mal_id, row]))
+  for (const id of ids) {
+    const s = summaries.get(id), v = verifiedRows.get(id)
+    if (!s && !v) continue
+    const verifiedWins = !!v && (!s || (v.checked_at ?? 0) >= (s.changed_at ?? 0))
+    const newer = verifiedWins ? v! : s!
+    const older = verifiedWins ? s : v
+    counts.set(id, { sub: newer.sub_count ?? older?.sub_count ?? null, dub: newer.dub_count ?? older?.dub_count ?? null })
   }
   return counts
 }
@@ -56,12 +59,26 @@ export async function getHostedEpisodeCache(animeId: number): Promise<AnikotoCac
   const { data, error } = await hostedAdmin().from('anikoto_cache')
     .select('mal_id,series_id,episodes_json,checked_at').eq('anime_id', animeId).maybeSingle()
   if (error) throw error
-  if (!data) return undefined
-  const row = data as HostedCache
+  return data ? hostedCacheRow(data as HostedCache) : undefined
+}
+
+function hostedCacheRow(row: HostedCache): AnikotoCacheRow | undefined {
   if (!Number.isSafeInteger(row.mal_id) || typeof row.series_id !== 'string' ||
     !Number.isSafeInteger(row.checked_at)) return undefined
   const episodesJson = typeof row.episodes_json === 'string' ? row.episodes_json : JSON.stringify(row.episodes_json)
   return { malId: row.mal_id, seriesId: row.series_id, episodesJson, checkedAt: row.checked_at }
+}
+
+export async function getHostedEpisodeCaches(animeIds: number[]): Promise<Map<number, AnikotoCacheRow>> {
+  const { data, error } = await hostedAdmin().from('anikoto_cache')
+    .select('anime_id,mal_id,series_id,episodes_json,checked_at').in('anime_id', animeIds)
+  if (error) throw error
+  const caches = new Map<number, AnikotoCacheRow>()
+  for (const row of data as (HostedCache & { anime_id: number })[]) {
+    const cache = hostedCacheRow(row)
+    if (cache) caches.set(row.anime_id, cache)
+  }
+  return caches
 }
 
 export async function hostedSummaryChangedSince(malId: number, checkedAt: number): Promise<boolean> {
@@ -71,8 +88,14 @@ export async function hostedSummaryChangedSince(malId: number, checkedAt: number
   return typeof changedAt === 'number' && changedAt > checkedAt
 }
 
-export async function takeHostedAnikotoRequestSlot(now = Date.now()): Promise<boolean> {
-  const { data, error } = await hostedAdmin().rpc('take_anikoto_request_slot', { p_now: now })
+export async function claimHostedAnikotoRecentRefresh(now: number): Promise<boolean> {
+  const { data, error } = await hostedAdmin().rpc('claim_anikoto_recent_refresh', { p_now: now })
+  if (error) throw error
+  return data === true
+}
+
+export async function takeHostedAnikotoRequestSlot(now = Date.now(), background = false): Promise<boolean> {
+  const { data, error } = await hostedAdmin().rpc(background ? 'take_anikoto_background_request_slot' : 'take_anikoto_request_slot', { p_now: now })
   if (error) throw error
   return data === true
 }

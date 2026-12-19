@@ -1,11 +1,16 @@
+import { after } from "next/server"
 import type { CatalogSearchItem, CatalogSearchResult, SearchFilters } from "@/lib/contracts"
 import { getNewlyAiredEpisodes, type NewlyAiredEpisode, type NewlyAiredResult } from "./catalog"
 import { filterAvailableAiredEpisodes } from "./providers"
+import { refreshRecentlyAiredAnikoto } from "./providers/anikoto"
 
 /** Latest eligible airing per series, newest first, from the last seven days. */
 export async function getNewlyAiredEpisodesForAvailableAnime(pageLimit: 1 | 4 = 4): Promise<NewlyAiredResult> {
   const result = await getNewlyAiredEpisodes(pageLimit)
   if (result.status === "unavailable") return result
+  if (pageLimit === 1 && result.items.length) {
+    after(() => refreshRecentlyAiredAnikoto(result.items).catch(() => undefined))
+  }
   const eligible = await filterAvailableAiredEpisodes(result.items)
   const seen = new Set<number>()
   const items: NewlyAiredEpisode[] = []
