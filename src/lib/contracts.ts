@@ -67,6 +67,10 @@ export interface TopAnimeEntry extends AnikotoRankEntry {
   animeId?: number
   malId?: number
   expected?: number
+  description?: string
+  year?: number
+  genres?: string[]
+  banner?: string
 }
 export type TopAnimeRankings = Record<RankingPeriod, TopAnimeEntry[]>
 

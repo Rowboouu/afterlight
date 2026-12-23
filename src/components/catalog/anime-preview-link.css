@@ -1,0 +1,160 @@
+.anime-preview-trigger [data-preview-artwork]::after {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  border-radius: inherit;
+  background: rgb(0 0 0 / 62%);
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.anime-preview-trigger[data-preview-open] [data-preview-artwork]::after {
+  opacity: 1;
+}
+
+.anime-card-preview {
+  position: fixed;
+  z-index: 900;
+  box-sizing: border-box;
+  width: min(340px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+  border-radius: 15px;
+  background: var(--panel);
+  color: var(--foreground);
+  box-shadow: 0 22px 58px rgb(0 0 0 / 38%), 0 3px 12px rgb(0 0 0 / 18%);
+  overscroll-behavior: contain;
+  scrollbar-color: var(--border) transparent;
+  animation: anime-preview-enter 180ms cubic-bezier(.2, .75, .25, 1) both;
+}
+
+.anime-card-preview[data-closing] {
+  opacity: 0;
+  pointer-events: none;
+  animation: anime-preview-exit 130ms ease both;
+}
+
+.anime-card-preview__art {
+  position: relative;
+  height: 130px;
+  overflow: hidden;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 26%, var(--panel)), var(--panel));
+}
+
+.anime-card-preview__art::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 42%, rgb(10 9 13 / 42%));
+  content: "";
+  pointer-events: none;
+}
+
+.anime-card-preview__art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.anime-card-preview__body {
+  padding: 15px 17px 17px;
+}
+
+.anime-card-preview__intro {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.anime-card-preview__cover {
+  position: relative;
+  flex: 0 0 74px;
+  width: 74px;
+  height: 104px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--foreground) 18%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
+  box-shadow: 0 4px 12px rgb(0 0 0 / 22%);
+}
+
+.anime-card-preview__cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.anime-card-preview__heading {
+  min-width: 0;
+}
+
+.anime-card-preview__title {
+  margin: 0;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 1.13rem;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.anime-card-preview__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: .72rem;
+  line-height: 1.5;
+}
+
+.anime-card-preview__synopsis {
+  margin: 13px 0 0;
+  color: color-mix(in srgb, var(--foreground) 88%, var(--muted));
+  font-size: .78rem;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+
+.anime-card-preview__genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 13px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.anime-card-preview__genres li {
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--muted);
+  font-size: .66rem;
+  line-height: 1.35;
+}
+
+@keyframes anime-preview-enter {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes anime-preview-exit {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(4px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anime-preview-trigger [data-preview-artwork]::after,
+  .anime-card-preview,
+  .anime-card-preview[data-closing] {
+    animation: none;
+    transition: none;
+  }
+}

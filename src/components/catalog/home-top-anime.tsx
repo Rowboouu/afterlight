@@ -38,6 +38,10 @@ export async function HomeTopAnime({ request, catalog }: {
       poster: item?.cover ?? entry.poster,
       expected: item?.episodes,
       format: item?.format ?? entry.format,
+      description: item?.description,
+      year: item?.year,
+      genres: item?.genres,
+      banner: item?.banner,
     }
   }
 

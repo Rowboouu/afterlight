@@ -1,6 +1,6 @@
 import Image from "next/image"
-import Link from "next/link"
 import type { Item } from "@/lib/contracts"
+import { AnimePreviewLink } from "./anime-preview-link"
 import { AvailabilityLabel } from "./episode-availability"
 import { LibraryQuickActions } from "./library-quick-actions"
 import "./commons-films.css"
@@ -26,8 +26,8 @@ export function CommonsFilms({ films }: { films: Item[] }) {
 
           return (
             <article className="commons-film relative max-h-64 w-full max-w-[280px]" key={film.id}>
-              <Link className="commons-film__link" href={`/watch/${film.id}/1`} aria-label={`Watch ${title}`} prefetch={false}>
-                <div className="commons-film__art w-full max-h-[158px]">
+              <AnimePreviewLink className="commons-film__link" href={`/watch/${film.id}/1`} aria-label={`Watch ${title}`} prefetch={false} preview={{ title, description: film.description, year, format: film.format, genres: film.genres, banner: film.banner, cover: film.cover }}>
+                <div className="commons-film__art w-full max-h-[158px]" data-preview-artwork>
                   {film.cover ? <Image src={film.cover} alt="" fill sizes="(max-width: 600px) 68vw, 280px" /> : <span aria-hidden="true">Film</span>}
                   <span className="commons-film__play" aria-hidden="true">▶</span>
                   <AvailabilityLabel id={film.id} malId={film.malId} expected={film.episodes} onArtwork />
@@ -36,7 +36,7 @@ export function CommonsFilms({ films }: { films: Item[] }) {
                   <h3>{title}</h3>
                   {year && <span>{year}</span>}
                 </div>
-              </Link>
+              </AnimePreviewLink>
               <LibraryQuickActions anime={film} />
             </article>
           )
