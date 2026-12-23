@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server"
 import { getAnime, getHome, searchCatalog } from "@/server/catalog"
-import { searchWeeklyCatalog } from "@/server/newly-aired"
+import { getHomeNewlyAiredEpisodes, getHomeNewlyAiredUpdate, searchWeeklyCatalog } from "@/server/newly-aired"
+import { hostedMode } from "@/server/hosted/config"
+import { localRead, localWrite, sameOriginWrite } from "@/server/local-request"
 import type { SearchFilters } from "@/lib/contracts"
 import { isAnimeId } from "@/lib/anime-id"
 
@@ -8,9 +10,24 @@ const formats = ["TV", "TV_SHORT", "MOVIE", "SPECIAL", "OVA", "ONA", "MUSIC"]
 const statuses = ["FINISHED", "RELEASING", "NOT_YET_RELEASED", "CANCELLED", "HIATUS"]
 const seasons = ["WINTER", "SPRING", "SUMMER", "FALL"]
 const sorts = ["popularity", "rating", "release", "airing"] as const
+const privateHeaders = { "Cache-Control": "private, no-store" }
 
 function fail(status: number, code: string, error: string) {
   return NextResponse.json({ code, error }, { status, headers: { "Cache-Control": "no-store" } })
+}
+
+export async function POST(request: NextRequest, context: { params: Promise<{ action?: string[] }> }) {
+  const { action = [] } = await context.params
+  if (action.length !== 1 || action[0] !== "newly-aired") return fail(404, "NOT_FOUND", "Catalog endpoint not found.")
+  const allowed = hostedMode() ? sameOriginWrite(request) : localWrite(request)
+  if (!allowed) return fail(403, "ORIGIN_REQUIRED", "Same-origin request required.")
+  try {
+    const result = await getHomeNewlyAiredEpisodes(true)
+    if (result.status === "available") return NextResponse.json(result, { headers: privateHeaders })
+  } catch (error) {
+    console.error("Could not refresh newly aired episodes.", error)
+  }
+  return fail(503, "CATALOG_UNAVAILABLE", "The airing schedule is temporarily unavailable.")
 }
 
 export async function GET(request: NextRequest, context: { params: Promise<{ action?: string[] }> }) {
@@ -18,6 +35,18 @@ export async function GET(request: NextRequest, context: { params: Promise<{ act
   const [key, extra] = action
   if (extra) return fail(404, "NOT_FOUND", "Catalog endpoint not found.")
   try {
+    if (key === "newly-aired") {
+      if (!hostedMode() && !localRead(request)) return fail(403, "LOCAL_ONLY", "Loopback request required.")
+      const rawSince = request.nextUrl.searchParams.get("since") ?? ""
+      const since = Number(rawSince)
+      if (!/^\d{1,16}$/.test(rawSince) || !Number.isSafeInteger(since)) {
+        return fail(400, "INVALID_TIMESTAMP", "Send a valid availability timestamp.")
+      }
+      const result = await getHomeNewlyAiredUpdate(since)
+      if (!result) return new NextResponse(null, { status: 204, headers: privateHeaders })
+      if (result.status === "available") return NextResponse.json(result, { headers: privateHeaders })
+      return fail(503, "CATALOG_UNAVAILABLE", "The airing schedule is temporarily unavailable.")
+    }
     if (key === "search") {
       const query = request.nextUrl.searchParams
       const q = query.get("q")?.trim() || undefined

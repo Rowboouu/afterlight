@@ -43,6 +43,13 @@ export interface EpisodeAudioCounts {
   dub: number | null
 }
 
+export type HomeNewlyAiredResult = {
+  status: "available"
+  items: { anime: Item; episode: number; airingAt: number }[]
+  availabilityCheckedAt: number | null
+  availabilityRefreshed?: boolean
+} | { status: "unavailable"; items: [] }
+
 export type RankingPeriod = "today" | "week" | "month"
 
 export interface AnikotoRankEntry {

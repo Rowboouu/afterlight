@@ -29,6 +29,15 @@ export async function getHostedSummaryPublishedAt(): Promise<number | undefined>
   return typeof updatedAt === 'number' && Number.isSafeInteger(updatedAt) ? updatedAt : undefined
 }
 
+export async function getHostedLatestVerifiedAnikotoCheck(malIds: readonly number[]): Promise<number | undefined> {
+  const ids = [...new Set(malIds)].filter(id => Number.isSafeInteger(id) && id > 0)
+  if (!ids.length) return undefined
+  const { data, error } = await hostedAdmin().from('anikoto_verified_counts').select('checked_at').in('mal_id', ids).order('checked_at', { ascending: false }).limit(1).maybeSingle()
+  if (error) throw error
+  const checkedAt = (data as { checked_at?: unknown } | null)?.checked_at
+  return typeof checkedAt === 'number' && Number.isSafeInteger(checkedAt) && checkedAt > 0 ? checkedAt : undefined
+}
+
 export async function getHostedAvailability(malIds: readonly number[]) {
   const ids = [...new Set(malIds)].filter(id => Number.isSafeInteger(id) && id > 0)
   const counts = new Map<number, EpisodeAudioCounts>()

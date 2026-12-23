@@ -44,6 +44,15 @@ export function lastAnikotoSummarySync(): number | undefined {
   return row?.syncedAt ?? undefined
 }
 
+export function lastVerifiedAnikotoCheck(malIds: readonly number[]): number | undefined {
+  const ids = [...new Set(malIds)].filter(id => Number.isSafeInteger(id) && id > 0)
+  if (!ids.length) return undefined
+  const placeholders = ids.map(() => '?').join(',')
+  const row = sqlite.prepare(`SELECT MAX(checked_at) AS checkedAt FROM anikoto_verified_counts WHERE mal_id IN (${placeholders})`).get(...ids) as { checkedAt: number | null } | undefined
+  const checkedAt = row?.checkedAt
+  return typeof checkedAt === 'number' && Number.isSafeInteger(checkedAt) && checkedAt > 0 ? checkedAt : undefined
+}
+
 export function claimAnikotoRecentRefresh(now: number): boolean {
   return sqlite.prepare(`INSERT INTO anikoto_recent_refresh (id, started_at) VALUES (1, ?)
     ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at

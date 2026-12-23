@@ -25,6 +25,7 @@ const recentWindowMs = 48 * 60 * 60_000
 const recentRetryMs = 10 * 60_000
 const recentVerifiedRetryMs = 60 * 60_000
 const recentAttempts = new Map<number, number>()
+let recentRefresh: Promise<boolean> | undefined
 
 interface ApiEpisode {
   number?: unknown
@@ -246,9 +247,14 @@ async function saveVerifiedEpisodes(animeId: number, malId: number, seriesId: st
 }
 
 /** Refresh recent airings after Home renders. A batch uses at most four shared request slots. */
-export async function refreshRecentlyAiredAnikoto(items: readonly NewlyAiredEpisode[]) {
+export function refreshRecentlyAiredAnikoto(items: readonly NewlyAiredEpisode[]): Promise<boolean> {
+  recentRefresh ??= checkRecentlyAiredAnikoto(items).finally(() => { recentRefresh = undefined })
+  return recentRefresh
+}
+
+async function checkRecentlyAiredAnikoto(items: readonly NewlyAiredEpisode[]): Promise<boolean> {
   const now = Date.now()
-  if (now < nextRecentRefreshAt || now < seriesRetryAt) return
+  if (now < nextRecentRefreshAt || now < seriesRetryAt) return false
 
   const recent = new Map<number, { animeId: number; malId: number; episode: number; airedAt: number }>()
   for (const { anime, episode, airingAt } of items) {
@@ -257,10 +263,10 @@ export async function refreshRecentlyAiredAnikoto(items: readonly NewlyAiredEpis
       recent.set(anime.id, { animeId: anime.id, malId: anime.malId, episode, airedAt })
     }
   }
-  if (!recent.size) return
+  if (!recent.size) return false
   nextRecentRefreshAt = now + 120_000
   const hosted = hostedMode()
-  if (!(hosted ? await claimHostedAnikotoRecentRefresh(now) : claimAnikotoRecentRefresh(now))) return
+  if (!(hosted ? await claimHostedAnikotoRecentRefresh(now) : claimAnikotoRecentRefresh(now))) return false
 
   for (const [id, triedAt] of recentAttempts) if (now - triedAt >= recentRetryMs) recentAttempts.delete(id)
   const caches = hosted ? await getHostedEpisodeCaches([...recent.keys()]) : undefined
@@ -274,7 +280,7 @@ export async function refreshRecentlyAiredAnikoto(items: readonly NewlyAiredEpis
       now - checkedAt < cacheTtlMs || (checkedAt >= item.airedAt && now - checkedAt < retryMs)) return []
     return [{ ...item, known, checkedAt, seriesId: saved?.seriesId }]
   }).sort((a, b) => Number(a.known) - Number(b.known) || a.checkedAt - b.checkedAt)
-  if (!candidates.length) return
+  if (!candidates.length) return false
 
   const signal = AbortSignal.timeout(timeoutMs)
   const seriesByMalId = new Map<number, string>()
@@ -287,10 +293,11 @@ export async function refreshRecentlyAiredAnikoto(items: readonly NewlyAiredEpis
         if (row.malId && !seriesByMalId.has(row.malId)) seriesByMalId.set(row.malId, String(row.providerId))
       }
     } catch (error) {
-      if (error instanceof AnikotoRateLimitError) return
+      if (error instanceof AnikotoRateLimitError) return false
     }
   }
 
+  let refreshed = false
   for (const item of candidates) {
     if (!remaining || signal.aborted || Date.now() < seriesRetryAt) break
     const seriesId = seriesByMalId.get(item.malId) ?? item.seriesId
@@ -306,8 +313,10 @@ export async function refreshRecentlyAiredAnikoto(items: readonly NewlyAiredEpis
     recentAttempts.set(item.animeId, now)
     if (episodes && !pending.has(item.animeId)) {
       await saveVerifiedEpisodes(item.animeId, item.malId, seriesId, episodes)
+      refreshed = true
     }
   }
+  return refreshed
 }
 
 function refreshEpisodes(animeId: number, persisted: AnikotoCacheRow | undefined, stale: EpisodeData[] | undefined) {
