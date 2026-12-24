@@ -415,6 +415,7 @@ test("concurrent Home reads share ranking and refresh recent availability after 
   assert.ok(html.includes(new Date(initialAvailability.availabilityCheckedAt).toISOString()))
   assert.match(html, />Day</)
   assert.match(html, /Last updated/)
+  assert.match(html, /<button[^>]*aria-busy="true"[^>]*aria-label="Refresh newly aired episodes"/)
   assert.match(html, />Week</)
   assert.match(html, />Month</)
   const panel = html.match(/<aside aria-labelledby="top-anime-title"[^>]*>[\s\S]*?<\/aside>/)?.[0] ?? ""
@@ -423,9 +424,24 @@ test("concurrent Home reads share ranking and refresh recent availability after 
   assert.match(panel, /href="\/discover\?q=Outside(?:%20|\+)Catalog"/)
   assert.doesNotMatch(html, /Official full episodes|Japanese animation from the Commons|Continue watching|#official-episodes/)
   const pollUrl = `/api/catalog/newly-aired?since=${initialAvailability.availabilityCheckedAt}`
-  const unchanged = await req(pollUrl)
-  assert.equal(unchanged.status, 204, "Passive polling should report no change while the controlled refresh is blocked")
-  await writeFile(testEnv.AFTERLIGHT_TEST_RECENT_RELEASE, "")
+  const automatic = req("/api/catalog/newly-aired", { method: "POST", headers: { Origin: base } })
+  try {
+    let started = false
+    for (let attempt = 0; attempt < 120 && !started; attempt++) {
+      started = (await readFile(upstreamLog, "utf8")).slice(before.length).includes("recent-series")
+      if (!started) await delay(25)
+    }
+    assert.ok(started, "The automatic request starts the same availability check as manual refresh")
+    const unchanged = await req(pollUrl)
+    assert.equal(unchanged.status, 204, "Passive polling should report no change while the controlled refresh is blocked")
+  } finally {
+    await writeFile(testEnv.AFTERLIGHT_TEST_RECENT_RELEASE, "")
+  }
+  const automaticResponse = await automatic
+  assert.equal(automaticResponse.status, 200)
+  const automaticUpdate = await automaticResponse.json()
+  assert.equal(automaticUpdate.availabilityRefreshed, true)
+  assert.ok(automaticUpdate.items.some(item => item.anime.id === 702 && item.episode === 1))
   const db = new DatabaseSync(testEnv.ANIME_DB_PATH)
   let checkedAt
   try {

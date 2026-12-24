@@ -1,4 +1,3 @@
-import { after } from "next/server"
 import type { CatalogSearchItem, CatalogSearchResult, HomeNewlyAiredResult, SearchFilters } from "@/lib/contracts"
 import { getNewlyAiredEpisodes, type NewlyAiredEpisode, type NewlyAiredResult } from "./catalog"
 import { getHostedLatestVerifiedAnikotoCheck, getHostedSummaryPublishedAt } from "./hosted/anikoto"
@@ -37,8 +36,6 @@ export async function getHomeNewlyAiredEpisodes(refresh = false): Promise<HomeNe
   let availabilityRefreshed: boolean | undefined
   if (refresh) {
     availabilityRefreshed = await refreshRecentlyAiredAnikoto(result.items).catch(() => false)
-  } else if (result.items.length) {
-    after(async () => { await refreshRecentlyAiredAnikoto(result.items).catch(() => undefined) })
   }
   const availabilityCheckedAt = await latestAnikotoData(result.items).catch(() => null)
   const items = await selectEligibleAirings(result)

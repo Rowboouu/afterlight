@@ -2,7 +2,7 @@
 
 import { Check, LoaderCircle, RefreshCw } from "lucide-react"
 import Link from "next/link"
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react"
 import type { HomeNewlyAiredResult } from "@/lib/contracts"
 import { refreshAvailability } from "./availability-cache"
 import { AiredEpisodePoster } from "./catalog"
@@ -33,12 +33,29 @@ function FreshnessTime({ timestamp }: { timestamp: number }) {
   return <time dateTime={value.toISOString()}>{dateTime.format(value)}</time>
 }
 
+async function fetchLatestEpisodes(signal?: AbortSignal) {
+  const response = await fetch("/api/catalog/newly-aired", { method: "POST", signal })
+  if (!response.ok) throw new Error("Refresh failed")
+  const result = await response.json() as HomeNewlyAiredResult
+  if (result.status !== "available") throw new Error("Airing schedule unavailable")
+  return result
+}
+
 export function NewlyAiredFeed({ initialResult }: { initialResult: HomeNewlyAiredResult }) {
   const [result, setResult] = useState(initialResult)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(initialResult.status === "available")
   const [refreshStatus, setRefreshStatus] = useState<keyof typeof refreshMessages | null>(null)
   const isConfirmation = refreshStatus === "checked" || refreshStatus === "saved"
+  const strip = useRef<HTMLDivElement>(null)
   const latestTimestamp = useRef(initialResult.status === "available" ? initialResult.availabilityCheckedAt ?? 0 : 0)
+
+  const scrollToStart = useCallback(() => {
+    strip.current?.scrollTo({ left: 0, behavior: "instant" })
+  }, [])
+
+  useLayoutEffect(() => {
+    scrollToStart()
+  }, [result, scrollToStart])
 
   const applyResult = useCallback((next: Extract<HomeNewlyAiredResult, { status: "available" }>, manual = false) => {
     const timestamp = next.availabilityCheckedAt ?? 0
@@ -53,12 +70,24 @@ export function NewlyAiredFeed({ initialResult }: { initialResult: HomeNewlyAire
   useEffect(() => {
     if (initialResult.status !== "available") return
     const controller = new AbortController()
+    const { signal } = controller
+    void fetchLatestEpisodes(signal).then(next => {
+      if (signal.aborted) return
+      if ((next.availabilityCheckedAt ?? 0) === latestTimestamp.current) scrollToStart()
+      applyResult(next)
+    }).catch(() => {
+      // Keep the initial cards if an automatic refresh fails.
+    }).finally(() => {
+      if (!signal.aborted) setLoading(false)
+    })
+
+    // A different request may already hold the shared refresh slot.
     async function checkForUpdate() {
       try {
-        const response = await fetch(`/api/catalog/newly-aired?since=${latestTimestamp.current}`, { signal: controller.signal })
+        const response = await fetch(`/api/catalog/newly-aired?since=${latestTimestamp.current}`, { signal })
         if (response.status !== 200) return
         const next = await response.json() as HomeNewlyAiredResult
-        if (!controller.signal.aborted && next.status === "available") applyResult(next)
+        if (!signal.aborted && next.status === "available") applyResult(next)
       } catch { /* Keep the displayed results when a background read fails. */ }
     }
     const timers = backgroundCheckDelays.map(delay => setTimeout(checkForUpdate, delay))
@@ -66,7 +95,7 @@ export function NewlyAiredFeed({ initialResult }: { initialResult: HomeNewlyAire
       controller.abort()
       timers.forEach(clearTimeout)
     }
-  }, [applyResult, initialResult.status])
+  }, [applyResult, initialResult.status, scrollToStart])
 
   useEffect(() => {
     if (refreshStatus !== "checked" && refreshStatus !== "saved") return
@@ -79,10 +108,7 @@ export function NewlyAiredFeed({ initialResult }: { initialResult: HomeNewlyAire
     setLoading(true)
     setRefreshStatus(null)
     try {
-      const response = await fetch("/api/catalog/newly-aired", { method: "POST" })
-      if (!response.ok) throw new Error("Refresh failed")
-      const next = await response.json() as HomeNewlyAiredResult
-      if (next.status !== "available") throw new Error("Airing schedule unavailable")
+      const next = await fetchLatestEpisodes()
       applyResult(next, true)
       setRefreshStatus(next.availabilityRefreshed ? "checked" : "saved")
     } catch {
@@ -129,7 +155,7 @@ export function NewlyAiredFeed({ initialResult }: { initialResult: HomeNewlyAire
     {!available
       ? <div className="catalog-state" role="status">Airing schedule is temporarily unavailable.</div>
       : result.items.length
-        ? <div className="catalog-strip" data-afterlight-scroll-region="Newly aired episodes">
+        ? <div className="catalog-strip scroll-ps-[2px]" ref={strip}>
           {result.items.map(({ anime, episode, airingAt }) => <AiredEpisodePoster key={anime.id} item={anime} episode={episode} airingAt={airingAt} />)}
         </div>
         : <div className="catalog-state" role="status">No recent episodes with recorded availability.</div>}
