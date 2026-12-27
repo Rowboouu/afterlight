@@ -40,6 +40,7 @@ before(async () => {
   const env = {
     ...process.env,
     AFTERLIGHT_MODE: "local",
+    ANIKOTO_API_SECRET: "a".repeat(64),
     AFTERLIGHT_ANIVEXA_ORIGIN: "",
     AFTERLIGHT_YOUTUBE_API_KEY: "",
     VERCEL: "0",
@@ -77,7 +78,11 @@ const series = (malId, streamId) => ({ data: { anime: { mal_id: malId }, episode
 ] } })
 globalThis.fetch = async (input, init) => {
   const url = String(input)
-  if (url === "https://anikototvapi.vercel.app/api/top-ten") {
+  if (url === "https://anikotoapi-rw.vercel.app/api/top-ten") {
+    const authorization = new Headers(init?.headers).get("authorization")
+    if (authorization !== "Bearer " + process.env.ANIKOTO_API_SECRET) {
+      return Response.json({ success: false }, { status: 401 })
+    }
     appendFileSync(process.env.AFTERLIGHT_TEST_UPSTREAM_LOG, "top-ten\\n")
     const entry = (slug, rank, name) => ({ slug, rank, name, poster: "https://images.example/" + slug + ".jpg", sub: 12, dub: 8, type: "TV" })
     return Response.json({ success: true, results: {
@@ -401,6 +406,8 @@ test("concurrent Home reads share ranking and refresh recent availability after 
   assert.equal(home.status, 200)
   assert.equal(parallel.status, 200)
   const [html, otherHtml] = await Promise.all([home.text(), parallel.text()])
+  assert.ok(!html.includes(testEnv.ANIKOTO_API_SECRET))
+  assert.ok(!otherHtml.includes(testEnv.ANIKOTO_API_SECRET))
   assert.match(html, /lucide-captions/)
   assert.match(html, /lucide-mic/)
   assert.match(html, /26 expected/)

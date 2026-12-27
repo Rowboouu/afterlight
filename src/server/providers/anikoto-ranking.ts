@@ -3,7 +3,8 @@ import 'server-only'
 import type { AnikotoRankEntry, AnikotoRankings, RankingPeriod } from '@/lib/contracts'
 import { readBoundedJson } from '../bounded-upstream'
 
-const rankingsUrl = 'https://anikototvapi.vercel.app/api/top-ten'
+const publicRankingsUrl = 'https://ani-koto-api-three.vercel.app/api/top-ten'
+const privateRankingsUrl = 'https://anikotoapi-rw.vercel.app/api/top-ten'
 const cacheTtlMs = 5 * 60 * 1_000
 const maxStaleMs = 6 * 60 * 60 * 1_000
 const failureCooldownMs = 15 * 1_000
@@ -82,8 +83,14 @@ function parseRankings(payload: unknown): AnikotoRankings {
 }
 
 async function fetchRankings(): Promise<AnikotoRankings> {
-  const response = await fetch(rankingsUrl, {
-    headers: { accept: 'application/json' },
+  const secret = process.env.ANIKOTO_API_SECRET
+  const headers = new Headers({ accept: 'application/json' })
+  if (secret) {
+    if (!/^[a-f0-9]{64}$/.test(secret)) throw new Error('Invalid AniKoto API secret configuration')
+    headers.set('authorization', `Bearer ${secret}`)
+  }
+  const response = await fetch(secret ? privateRankingsUrl : publicRankingsUrl, {
+    headers,
     signal: AbortSignal.timeout(timeoutMs),
     redirect: 'error',
     cache: 'no-store',
