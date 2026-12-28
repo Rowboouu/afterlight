@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { ConfiguredSource, Settings, Source } from '@/lib/contracts';
 import { applyTheme, defaultTheme, readTheme, subscribeTheme } from '@/lib/theme';
@@ -11,6 +11,7 @@ type ProviderData = { providers: ProviderInfo[]; sources: ConfiguredSource[] };
 type SettingsKey = keyof Settings;
 const defaults: Settings = { quality: 'auto', speed: 1, subtitle: 'off', autoplay: false, autoNext: true, provider: '', directory: '', autoSkip: false };
 const settingsKeys = Object.keys(defaults) as SettingsKey[];
+const historyHoldDuration = 1000;
 const themeOptions = [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']] as const;
 const freshSource = (): ConfiguredSource => ({ animeId: 1, episode: 1, label: '', type: 'hls', url: '', quality: 'Auto' });
 
@@ -36,6 +37,24 @@ export default function SettingsPanel({ hosted, invitationSection }: { hosted: b
   const [unmatched, setUnmatched] = useState<string[]>([]);
   const [indexResult, setIndexResult] = useState('');
   const [indexAnime, setIndexAnime] = useState('');
+  const [historyConfirm, setHistoryConfirm] = useState(false);
+  const [holdingHistory, setHoldingHistory] = useState(false);
+  const historyHold = useRef<{ pointer: number; timer: number } | null>(null);
+
+  const cancelHistoryHold = useCallback(() => {
+    if (!historyHold.current) return;
+    window.clearTimeout(historyHold.current.timer);
+    historyHold.current = null;
+    setHoldingHistory(false);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('blur', cancelHistoryHold);
+    return () => {
+      window.removeEventListener('blur', cancelHistoryHold);
+      if (historyHold.current) window.clearTimeout(historyHold.current.timer);
+    };
+  }, [cancelHistoryHold]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -101,6 +120,9 @@ export default function SettingsPanel({ hosted, invitationSection }: { hosted: b
     finally { setBusy(false); }
   };
   const clearHistory = async () => {
+    cancelHistoryHold();
+    setHistoryConfirm(false);
+    if (busy) return;
     setBusy(true);
     try { const response = await fetch('/api/store/history', { method: 'DELETE' }); if (!response.ok) throw new Error(); setNotice('Watch history cleared.'); }
     catch { setNotice('Could not clear watch history.'); }
@@ -156,7 +178,48 @@ export default function SettingsPanel({ hosted, invitationSection }: { hosted: b
         </>}
       </section>
       {!hosted && <section className="settings-card" id="library"><div className="settings-card-heading"><div><h2>Local library</h2></div><p>Index videos from a folder on this PC.</p></div><form className="index-form" onSubmit={indexMedia}><label>Windows media folder<input required disabled={!savedPrefs} value={prefs.directory} placeholder="D:\Anime" onChange={(e) => update('directory', e.target.value)} /></label><label>Optional AniList ID<input type="number" min="1" value={indexAnime} placeholder="Match one series" onChange={(e) => setIndexAnime(e.target.value)} /></label><p className="settings-help">Use an absolute folder path and filenames such as <code>Series Name - 04.mp4</code>. In a mixed folder, tag each series directory with its ID, such as <code>[anilist-1604]</code>.</p><button className="button-primary" disabled={busy || !prefs.directory}>Scan folder</button>{indexResult && <p className="operation-result" role="status">{indexResult}</p>}{unmatched.length > 0 && <details><summary>{unmatched.length} file(s) need matching</summary><ul>{unmatched.map((name) => <li key={name}>{name}</li>)}</ul></details>}</form></section>}
-      <section className="settings-card" id="data"><div className="settings-card-heading"><div><h2>Data & privacy</h2></div><p>{hosted ? 'Your progress is saved to your account.' : 'Your progress stays in the local app database.'}</p></div><div className="data-action"><div><b>Clear watch history</b><p>Remove saved episode progress from your history.</p></div><button className="button-danger" disabled={busy} onClick={() => void clearHistory()}>Clear history</button></div></section>
+      <section className="settings-card" id="data">
+        <div className="settings-card-heading"><div><h2>Data & privacy</h2></div><p>{hosted ? 'Your progress is saved to your account.' : 'Your progress stays in the local app database.'}</p></div>
+        <div className="data-action">
+          <div><b>Clear watch history</b><p id="history-clear-help">Remove saved episode progress from your history. Hold for one second, or activate twice with the keyboard or a screen reader.</p></div>
+          <button type="button" className="button-danger history-clear-button" disabled={busy}
+            aria-describedby="history-clear-help" data-holding={holdingHistory || undefined} data-confirming={historyConfirm || undefined}
+            style={{ '--history-hold-duration': `${historyHoldDuration}ms` } as React.CSSProperties}
+            onPointerDown={event => {
+              if (event.button !== 0 || !event.isPrimary || historyHold.current) return;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              setHistoryConfirm(false);
+              setHoldingHistory(true);
+              historyHold.current = { pointer: event.pointerId, timer: window.setTimeout(() => void clearHistory(), historyHoldDuration) };
+            }}
+            onPointerMove={event => {
+              if (historyHold.current?.pointer !== event.pointerId) return;
+              const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
+              if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) cancelHistoryHold();
+            }}
+            onPointerUp={event => { if (historyHold.current?.pointer === event.pointerId) cancelHistoryHold(); }}
+            onPointerLeave={event => { if (historyHold.current?.pointer === event.pointerId) cancelHistoryHold(); }}
+            onPointerCancel={event => { if (historyHold.current?.pointer === event.pointerId) cancelHistoryHold(); }}
+            onLostPointerCapture={event => { if (historyHold.current?.pointer === event.pointerId) cancelHistoryHold(); }}
+            onContextMenu={event => { if (historyHold.current) event.preventDefault(); }}
+            onClick={event => {
+              if (event.detail !== 0 || historyHold.current) return;
+              if (historyConfirm) void clearHistory();
+              else setHistoryConfirm(true);
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && event.repeat) event.preventDefault();
+              if (event.key === 'Escape') {
+                cancelHistoryHold();
+                setHistoryConfirm(false);
+              }
+            }}
+            onBlur={() => { cancelHistoryHold(); setHistoryConfirm(false); }}>
+            {historyConfirm ? 'Confirm clear history' : 'Hold to clear history'}
+          </button>
+          <span className="sr-only" role="status">{historyConfirm ? 'Activate the button again to clear your watch history.' : ''}</span>
+        </div>
+      </section>
       {invitationSection}
       {(prefsChanged || notice) && <div className="settings-footer"><p role="status">{notice}</p>{prefsChanged && <button type="button" className="button-primary" onClick={() => void saveSettings()} disabled={busy}>Save preferences</button>}</div>}
     </div></div>

@@ -154,10 +154,13 @@ export function Discover() {
         </div>
         {!loading && !error && items.length > 0 && <span>{items.length} {items.length === 1 ? 'title' : 'titles'} on this page</span>}
       </div>
-      {loading ? <div className="catalog-grid discover__grid" role="status" aria-label="Loading anime results">{Array.from({ length: 12 }, (_, i) => <div className="catalog-skeleton" key={i} />)}</div>
+      {loading ? <div className="catalog-grid discover__grid" role="status" aria-label="Loading anime results">{Array.from({ length: 12 }, (_, i) => <div className="discover__skeleton-card" key={i}>
+        <div className="catalog-skeleton discover__skeleton-poster" />
+        <div className="discover__skeleton-copy"><div className="catalog-skeleton discover__skeleton-title" /><div className="catalog-skeleton discover__skeleton-subtitle" /></div>
+      </div>)}</div>
         : error ? <div className="catalog-state" role="alert">{error} <button type="button" className="catalog-button catalog-button--small" onClick={() => retry(value => value + 1)}>Retry</button></div>
         : !items.length ? <div className="catalog-state discover__empty"><h3>{weekly ? 'No matching episodes' : 'No titles found'}</h3><p>Try a different title or broaden your filters.</p>{hasFilters && <button type="button" className="catalog-button catalog-button--small" onClick={() => writeFilters({ sort: sortAfterAiringChange(filters, undefined), page: 1 })}>Clear filters</button>}</div>
-        : <div className="catalog-grid discover__grid">{items.map(item => item.airedEpisode ? <AiredEpisodePoster key={item.id} item={item} {...item.airedEpisode} /> : <Poster key={item.id} item={item} />)}</div>}
+        : <div className="catalog-grid discover__grid discover__grid--loaded">{items.map(item => item.airedEpisode ? <AiredEpisodePoster key={item.id} item={item} {...item.airedEpisode} /> : <Poster key={item.id} item={item} />)}</div>}
     </section>
 
     {!loading && !error && (items.length > 0 || page > 1 || hasNext) && <CatalogPager

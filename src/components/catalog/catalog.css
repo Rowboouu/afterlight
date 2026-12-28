@@ -186,14 +186,53 @@
 .library-quick-actions__detail-button.library-quick-actions__heart { top: auto; }
 .library-quick-actions > .catalog-card__favorite { z-index: 3; }
 .library-quick-actions__heart { top: 49px; }
-.library-quick-actions__menu { position: fixed; z-index: 1000; width: 220px; max-height: min(70vh, 360px); overflow-y: auto; padding: 7px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--foreground); box-shadow: 0 14px 38px #0009; }
+.library-heart { display: grid; flex: none; }
+.library-heart > svg { grid-area: 1 / 1; }
+.library-heart__fill { visibility: hidden; }
+.library-quick-actions__heart[aria-pressed="true"] .library-heart__fill,
+.library-quick-actions__menu [aria-checked="true"] .library-heart__fill { visibility: visible; }
+.library-quick-actions__menu { position: fixed; z-index: 1000; width: min(220px, calc(100vw - 24px)); max-height: min(70vh, 360px); overflow-y: auto; padding: 7px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); color: var(--foreground); box-shadow: 0 14px 38px #0009; }
+@media (prefers-reduced-motion: no-preference) {
+  .library-quick-actions__menu { animation: library-quick-actions-menu-in .16s ease-out both; }
+}
+@keyframes library-quick-actions-menu-in {
+  from { opacity: 0; transform: scale(.94); }
+  to { opacity: 1; transform: scale(1); }
+}
 .library-quick-actions__heading { margin: 5px 8px 7px; color: var(--muted); font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .library-quick-actions__menu button { display: block; width: 100%; min-height: 38px; padding: 7px 9px; border: 0; border-radius: 7px; background: transparent; color: inherit; text-align: left; font: inherit; font-size: .84rem; cursor: pointer; }
 .library-quick-actions__menu button:hover, .library-quick-actions__menu button[aria-checked=true] { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); color: var(--accent); }
 .library-quick-actions__menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.library-quick-actions__menu button:disabled { opacity: .55; cursor: wait; }
+.library-quick-actions__menu button:disabled { opacity: .55; }
 .library-quick-actions__menu-divider { height: 1px; margin: 5px 4px; background: var(--border); }
+.library-quick-actions__menu [role="menuitemradio"] { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .library-quick-actions__menu [role="menuitemcheckbox"] { display: flex; align-items: center; gap: 8px; }
+.library-quick-actions__menu-error { margin: 4px 9px 6px; color: var(--foreground); font-size: .75rem; }
+
+.selection-pill { position: relative; isolation: isolate; --selection-pill-radius: var(--radius-lg, 8px); }
+.selection-pill--compact { --selection-pill-radius: var(--radius-md, 6px); }
+.selection-pill__indicator {
+  display: none;
+  position: absolute;
+  inset: 0 auto auto 0;
+  pointer-events: none;
+  border-radius: var(--selection-pill-radius);
+  background: var(--accent);
+}
+.selection-pill > button { position: relative; }
+.selection-pill > button[aria-pressed="true"] { background: var(--accent); color: var(--accent-foreground); }
+.selection-pill > button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.selection-pill[data-pill-ready] > .selection-pill__indicator { display: block; }
+.selection-pill[data-pill-ready] > button[aria-pressed="true"] { background: transparent; }
+@media (prefers-reduced-motion: reduce) {
+  .selection-pill[data-pill-ready] > .selection-pill__indicator { display: none; }
+  .selection-pill[data-pill-ready] > button[aria-pressed="true"] { background: var(--accent); }
+}
+@media (forced-colors: active) {
+  .selection-pill[data-pill-ready] > .selection-pill__indicator { display: none; }
+  .selection-pill[data-pill-ready] > button[aria-pressed="true"] { background: Highlight; color: HighlightText; forced-color-adjust: none; }
+  .selection-pill > button:focus-visible { outline-color: Highlight; }
+}
 .library-quick-actions__error { position: absolute; z-index: 4; inset-inline: 6px; bottom: 6px; padding: 5px 7px; border: 1px solid #ef8d8d; border-radius: 7px; background: #261619; color: #ffd6d6; font-size: .7rem; line-height: 1.25; }
 .library-quick-actions__error--detail { position: static; display: block; margin-top: 8px; }
 .library-quick-actions--inline .library-quick-actions__error { inset-inline: auto 0; top: calc(100% + 4px); bottom: auto; width: 170px; }

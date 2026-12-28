@@ -4,9 +4,10 @@ import Image from "next/image"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
-import { Bookmark, CircleUserRound, Compass, House, LogOut, Search, Settings } from "lucide-react"
+import { Bookmark, CircleUserRound, Compass, House, LogOut, Settings } from "lucide-react"
 import { profileAvatars, type AvatarId } from "@/lib/profile"
 import { applyTheme, isLightTheme, restoreAccountTheme, subscribeEffectiveTheme } from "@/lib/theme"
+import { HeaderSearch } from "./header-search"
 import brandIcon from "../../public/afterlight.png"
 import dayIcon from "../../public/afterlight-day.png"
 import brandWordmark from "../../public/afterlight_text.png"
@@ -102,10 +103,10 @@ export function Navigation({ hosted, avatarId }: { hosted: boolean; avatarId: Av
       </div>
       <nav className="primary-nav" aria-label="Main navigation">{links}</nav>
       <div className="header-actions">
-        <Link className="header-action header-action--search" href="/discover" aria-label="Search anime"><Search size={21} /></Link>
+        <HeaderSearch key={`search:${pathname}`} onDiscover={pathname === "/discover"} />
         <Link className="header-action" href="/settings" aria-label="Settings" aria-current={pathname === "/settings" ? "page" : undefined}><Settings size={20} /></Link>
         {hosted && !authPage && (
-          <ProfileMenu key={pathname} avatarId={avatarId} current={pathname === "/profile"} />
+          <ProfileMenu key={`profile:${pathname}`} avatarId={avatarId} current={pathname === "/profile"} />
         )}
       </div>
     </header>

@@ -54,3 +54,10 @@
   .toggle-row input { width:48px; height:44px; }
   .toggle-row { min-height:60px; }
 }
+
+.history-clear-button{position:relative;isolation:isolate;overflow:hidden;touch-action:manipulation;user-select:none}
+.history-clear-button::before{content:"";position:absolute;z-index:-1;inset:0;background:#79493e;transform:scaleX(0);transform-origin:left;pointer-events:none}
+.history-clear-button[data-holding]::before{transform:scaleX(1);transition:transform var(--history-hold-duration) linear}
+.history-clear-button[data-confirming]{border-color:var(--accent);color:var(--foreground)}
+.history-clear-button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+@media(prefers-reduced-motion:reduce){.history-clear-button[data-holding]::before{transition:none}}

@@ -9,9 +9,12 @@ import { Dropdown } from "@/components/ui/dropdown"
 import { replaceAppHistoryUrl, useAppHistoryQuery } from "@/components/navigation-restoration"
 import { Poster } from "./catalog"
 import { EpisodeAvailabilityProvider } from "./episode-availability"
+import { SelectionPill } from "./selection-pill"
 
 const tabs = [
-  ["watchlist", "Watchlist"], ["favorites", "Favorites"], ["history", "Watch history"],
+  { id: "watchlist", label: "Watchlist" },
+  { id: "favorites", label: "Favorites" },
+  { id: "history", label: "Watch history" },
 ] as const
 const emptyMessages = {
   watchlist: "Save an anime from its details page or a card to add it to your watchlist.",
@@ -19,7 +22,7 @@ const emptyMessages = {
   history: "Episodes you watch will appear here.",
 }
 const statusOptions = [{ value: "all" as const, label: "All statuses" }, ...libraryStatusOptions]
-type Tab = (typeof tabs)[number][0]
+type Tab = (typeof tabs)[number]["id"]
 type LibraryData = { items: (LibraryEntry | Progress)[]; total: number; page: number; pageSize: number }
 
 export function Library() {
@@ -28,7 +31,7 @@ export function Library() {
 
 function LibraryContent() {
   const params = new URLSearchParams(useAppHistoryQuery())
-  const tab = tabs.find(([value]) => value === params.get("tab"))?.[0] ?? "watchlist"
+  const tab = tabs.find(option => option.id === params.get("tab"))?.id ?? "watchlist"
   const status = statusOptions.find(option => option.value === params.get("status"))?.value ?? "all"
   const [data, setData] = useState<LibraryData>()
   const [loadedKey, setLoadedKey] = useState("")
@@ -84,16 +87,14 @@ function LibraryContent() {
   const count = currentData?.total ?? 0
   const maxPage = currentData ? Math.max(1, Math.ceil(count / currentData.pageSize)) : 1
   const noun = tab === "history" ? "episode" : "title"
-  const heading = tabs.find(([key]) => key === tab)?.[1] ?? "My library"
+  const heading = tabs.find(option => option.id === tab)?.label ?? "My library"
 
   return (
     <>
       <header className="catalog-heading"><h1>My library</h1></header>
-      <nav className="mb-6 flex w-fit max-w-full flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--panel)] p-1.5 sm:gap-2 sm:p-2" aria-label="Library sections">
-        {tabs.map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key}
-          className="min-h-10 rounded-lg border border-transparent px-3 text-sm font-medium transition-colors hover:border-[var(--border)] aria-pressed:border-[var(--accent)] aria-pressed:bg-[var(--accent)] aria-pressed:text-[var(--accent-foreground)]"
-          onClick={() => changeTab(key)}>{label}</button>)}
-      </nav>
+      <SelectionPill as="nav" label="Library sections" value={tab} options={tabs} onChange={changeTab}
+        className="mb-6 flex w-fit max-w-full flex-wrap gap-1 rounded-xl border border-[var(--border)] bg-[var(--panel)] p-1.5 sm:gap-2 sm:p-2"
+        buttonClassName="min-h-10 rounded-lg border border-transparent px-3 text-sm font-medium hover:border-[var(--border)]" />
       {tab === "watchlist" && <div className="mb-5 flex max-w-full items-center gap-3">
         <span className="text-sm text-[var(--muted)]">Status</span>
         <Dropdown label="Filter watchlist by status" value={status} options={statusOptions}

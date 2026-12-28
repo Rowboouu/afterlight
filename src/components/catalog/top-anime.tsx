@@ -6,6 +6,7 @@ import { useNavigationEntryState } from "@/components/navigation-restoration"
 import { Clapperboard } from "lucide-react"
 import type { RankingPeriod, TopAnimeEntry, TopAnimeRankings } from "@/lib/contracts"
 import { EpisodeCountBadge, useAvailabilityCounts } from "@/components/catalog/episode-availability"
+import { SelectionPill } from "./selection-pill"
 
 const periods: { id: RankingPeriod; label: string }[] = [
   { id: "today", label: "Day" },
@@ -35,11 +36,9 @@ export function TopAnime({ rankings }: { rankings?: TopAnimeRankings }) {
   return <aside aria-labelledby="top-anime-title" className="rounded-xl border border-[var(--border)] bg-[var(--panel)] p-4 shadow-[0_12px_34px_-28px_rgba(0,0,0,.8)]">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 id="top-anime-title" className="text-xl font-bold tracking-tight">Top Anime</h2>
-      <div aria-label="Ranking period" role="group" className="flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5">
-        {periods.map(item => <button key={item.id} type="button" aria-pressed={period === item.id} onClick={() => setPeriod(item.id)} className={`rounded-md px-2 py-1 text-[10px] font-semibold transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--accent)] max-[760px]:min-h-11 max-[760px]:px-3 max-[760px]:text-xs ${period === item.id ? "bg-[var(--accent)] text-[var(--accent-foreground)]" : "text-[var(--muted)] hover:text-[var(--foreground)]"}`}>
-          {item.label}
-        </button>)}
-      </div>
+      <SelectionPill label="Ranking period" value={period} options={periods} onChange={setPeriod}
+        className="selection-pill--compact flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5"
+        buttonClassName="rounded-md px-2 py-1 text-[10px] font-semibold text-[var(--muted)] hover:text-[var(--foreground)] max-[760px]:min-h-11 max-[760px]:px-3 max-[760px]:text-xs" />
     </div>
 
     {!rankings ? <p className="mt-5 rounded-lg border border-dashed border-[var(--border)] px-3 py-5 text-center text-xs text-[var(--muted)]" role="status">Rankings are temporarily unavailable.</p> : !leader ? <p className="mt-5 rounded-lg border border-dashed border-[var(--border)] px-3 py-5 text-center text-xs text-[var(--muted)]">No rankings for this period yet.</p> : <>
