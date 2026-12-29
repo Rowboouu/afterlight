@@ -11,7 +11,7 @@ import { configuredSources, getSettings } from '../library/store.ts';
 import { hostedMode } from '../hosted/config';
 import { getHostedAvailability } from '../hosted/anikoto';
 import { readAnikotoAvailability } from '../library/anikoto-availability';
-import { readCachedAnikotoAudioCounts, readCachedAnikotoEpisodes } from './anikoto';
+import { canLookupAnikoto, readCachedAnikotoAudioCounts, readCachedAnikotoEpisodes } from './anikoto';
 
 export const providers: VideoProvider[] = [localProvider, officialProvider, remoteProvider, openProvider, commonsProvider]
 const maxSources = 5
@@ -115,8 +115,8 @@ async function trackProvider<T>(provider: VideoProvider, operation: "episodes" |
   }
 }
 
-function mergeSources(lists: Source[][]): Source[] {
-  const sources = new Map<string, Source>()
+function mergeSources(lists: Source[][], firstChoices: Source[]): Source[] {
+  const sources = new Map(firstChoices.map(source => [source.url, source]))
   for (let rank = 0; sources.size < maxSources && lists.some(list => rank < list.length); rank++) {
     for (const list of lists) {
       const source = list[rank]
@@ -132,10 +132,14 @@ export function startSourceLookup(anime: Pick<Item, "id">, episode: number, pref
   const found = new Map<string, Source[]>()
   const pending = new Set(providers.map(provider => provider.id))
   const failed = new Set<string>()
+  let configuredSource: Source | undefined
   const settled = Promise.all(providers.map(async provider => {
     try {
       const configured = provider === remoteProvider ? configuredRemoteSources(anime.id, episode) : []
-      if (configured.length) found.set(provider.id, configured)
+      if (configured.length) {
+        configuredSource = configured[0]
+        found.set(provider.id, configured)
+      }
       const result = await trackProvider(provider, "sources", () => provider.match(anime) ? provider.resolve(anime, episode) : configured)
       found.set(provider.id, result)
     } catch {
@@ -147,12 +151,18 @@ export function startSourceLookup(anime: Pick<Item, "id">, episode: number, pref
   }))
   const snapshot = (preferred = preference) => {
     const ordered = providers.toSorted((left, right) => Number(right.id === preferred) - Number(left.id === preferred))
-    const sources = mergeSources(ordered.flatMap(provider => {
+    const lists = ordered.flatMap(provider => {
       const items = found.get(provider.id)
       return items?.length ? [items] : []
-    }))
+    })
+    const preferredSource = preferred === localProvider.id ? found.get(localProvider.id)?.[0]
+      : preferred === remoteProvider.id ? configuredSource : undefined
+    const anikoto = found.get(remoteProvider.id)?.find(source => source.id.startsWith("anikoto-"))
+    const firstChoices = [preferredSource, anikoto].filter((source): source is Source => source !== undefined)
+    const sources = mergeSources(lists, firstChoices)
+    const anikotoPending = canLookupAnikoto(anime.id) && pending.has(remoteProvider.id)
     const status: SourceAvailability = pending.size ? "pending" : sources.length ? "ready" : failed.size ? "unavailable" : "empty"
-    return { sources, status }
+    return { sources, status, anikotoPending }
   }
   return { settled, snapshot }
 }

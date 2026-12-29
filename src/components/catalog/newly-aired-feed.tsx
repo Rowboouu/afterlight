@@ -146,7 +146,7 @@ export function NewlyAiredFeed({ initialResult }: { initialResult: HomeNewlyAire
     </div>
     <div role="status" className={refreshStatus ? "catalog-notice" : undefined}>
       {isConfirmation
-        ? <span className="inline-flex items-center gap-1.5" style={refreshStatus === "checked" ? { color: "#ffbd678c" } : undefined}>
+        ? <span className="inline-flex items-center gap-1.5" style={refreshStatus === "checked" ? { color: "oklch(0.84249992 0.12795868 71.81301135 / 0.54901961)" } : undefined}>
             <Check size={16} aria-hidden="true" />
             {refreshMessages[refreshStatus]}
           </span>

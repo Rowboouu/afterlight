@@ -6,11 +6,12 @@ import { Dropdown } from '@/components/ui/dropdown';
 
 type EpisodeRange = { start: number; end: number; label: string };
 
-export function WatchEpisodes({ episodes, knownEpisodes, episode, loading, onSelect }: {
+export function WatchEpisodes({ episodes, knownEpisodes, episode, loading, pendingEpisode, onSelect }: {
   episodes: number[];
   knownEpisodes: ReadonlySet<number>;
   episode: number;
   loading: boolean;
+  pendingEpisode?: number | null;
   onSelect: (episode: number) => void;
 }) {
   const [search, setSearch] = useState('');
@@ -34,17 +35,18 @@ export function WatchEpisodes({ episodes, knownEpisodes, episode, loading, onSel
   useEffect(() => {
     const panel = episodeList.current;
     if (!panel || getComputedStyle(panel).overflowY !== 'auto') return;
-    const active = panel.querySelector('[aria-current="true"]');
+    const active = panel.querySelector('[data-pending="true"]') ?? panel.querySelector('[aria-current="true"]');
     if (!active) { panel.scrollTop = 0; return; }
     const bounds = panel.getBoundingClientRect();
     const target = active.getBoundingClientRect();
     if (target.top < bounds.top || target.bottom > bounds.bottom) {
       panel.scrollTop += target.top - bounds.top - (panel.clientHeight - target.height) / 2;
     }
-  }, [episode, episodes, loading, selectedRange]);
+  }, [episode, episodes, loading, pendingEpisode, selectedRange]);
 
   function findEpisode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (pendingEpisode != null) return;
     const number = Number(search);
     if (!search.trim()) return;
     const available = Number.isSafeInteger(number) && episodes.includes(number);
@@ -66,9 +68,9 @@ export function WatchEpisodes({ episodes, knownEpisodes, episode, loading, onSel
       />}
       <form onSubmit={findEpisode} className="watch-episode-find">
         <label className="sr-only" htmlFor="watch-find-episode">Find episode by number</label>
-        <input id="watch-find-episode" inputMode="numeric" pattern="[0-9]*" value={search} disabled={!episodes.length}
+        <input id="watch-find-episode" inputMode="numeric" pattern="[0-9]*" value={search} disabled={!episodes.length || pendingEpisode != null}
           onChange={event => { setSearch(event.target.value); setMissing(false); }} placeholder="Find #" />
-        <button type="submit" aria-label="Find episode" disabled={!search.trim() || !episodes.length}>
+        <button type="submit" aria-label="Find episode" disabled={!search.trim() || !episodes.length || pendingEpisode != null}>
           <Search size={13} aria-hidden="true" />
         </button>
       </form>
@@ -79,11 +81,12 @@ export function WatchEpisodes({ episodes, knownEpisodes, episode, loading, onSel
         : <>
           {unconfirmed && <p role="status" className="mb-2 text-xs text-[var(--muted)]">{loading ? 'Checking episode sources…' : 'Some episode sources are unconfirmed.'}</p>}
           <div className="watch-episode-grid grid grid-cols-5 gap-[3px]">
-            {visibleEpisodes.map(number => <button key={number} type="button" onClick={() => onSelect(number)}
+            {visibleEpisodes.map(number => <button key={number} type="button" onClick={() => onSelect(number)} disabled={pendingEpisode != null}
               aria-label={`Episode ${number}`} aria-current={number === episode ? 'true' : undefined}
-              aria-description={knownEpisodes.has(number) ? undefined : 'Playback source unconfirmed'}
+              aria-description={number === pendingEpisode ? 'Loading this episode' : knownEpisodes.has(number) ? undefined : 'Playback source unconfirmed'}
+              data-pending={number === pendingEpisode ? 'true' : undefined}
               title={knownEpisodes.has(number) ? undefined : 'Source unconfirmed'}
-              className="watch-episode-number">
+              className={`watch-episode-number${number === pendingEpisode ? ' is-pending' : ''}`}>
               {number}
             </button>)}
           </div>

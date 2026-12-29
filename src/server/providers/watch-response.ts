@@ -42,13 +42,15 @@ export function streamWatchSources(
         send({ type: "initial", ...first, settings, progress, anivexaPending, serverTime: Date.now() })
         if (first.status === "pending") {
           let previousSources = JSON.stringify(first.sources)
+          let previousAnikotoPending = first.anikotoPending
           publish = () => {
             if (cancelled) return
             const state = lookup.snapshot(settings.provider)
             if (state.status !== "pending") return
             const sources = JSON.stringify(state.sources)
-            if (sources === previousSources) return
+            if (sources === previousSources && state.anikotoPending === previousAnikotoPending) return
             previousSources = sources
+            previousAnikotoPending = state.anikotoPending
             send({ type: "sources", ...state })
           }
           await lookup.settled

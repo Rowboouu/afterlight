@@ -150,10 +150,16 @@ before(async () => {
         const record = id ? invitations.get(id) : [...invitations.values()].find(item => item.email === email && item.secret_hash === hash)
         return response.end(JSON.stringify(record && !record.used_at ? [{ id: record.id, email: record.email, secret_hash: record.secret_hash }] : []))
       }
-      if (pathname === "/rest/v1/anikoto_cache") return response.end(JSON.stringify([{
-        anime_id: 64340, mal_id: 64340, series_id: "64340", episodes_json: [{ number: 1, sub: "https://megaplay.buzz/stream/s-2/64340/sub" }],
-        checked_at: Date.now(),
-      }]))
+      if (pathname === "/rest/v1/anikoto_cache") {
+        const rankingFixture = url.searchParams.get("anime_id") === "eq.812349"
+        if (rankingFixture) await delay(1100)
+        const id = rankingFixture ? 812349 : 64340
+        return response.end(JSON.stringify([{
+          anime_id: id, mal_id: id, series_id: String(id),
+          episodes_json: [{ number: 1, sub: `https://megaplay.buzz/stream/s-2/${id}/sub` }],
+          checked_at: Date.now(),
+        }]))
+      }
       if (pathname === "/rest/v1/anikoto_summary_snapshot") {
         calls.push({ summaryMalIds: url.searchParams.get("mal_id") })
         return response.end('[{"mal_id":64340,"sub_count":11,"dub_count":2,"changed_at":200}]')
@@ -322,7 +328,7 @@ before(async () => {
         console.error("YOUTUBE_FIXTURE_FETCH " + url.pathname);
         const id = url.searchParams.get("id");
         const channelId = "UCZGEjiTMwMv-Mf-t3VLBlJQ";
-        if (id === "PLfixture123") return Response.json({ items: [{ id, snippet: { channelId, title: "Fixture Anime" } }] });
+        if (id === "PLfixture123" || id === "PLanikoto-order") return Response.json({ items: [{ id, snippet: { channelId, title: "Fixture Anime" } }] });
         const items = url.searchParams.get("channelId") === channelId ? [
           { id: "PLotherSeason123", snippet: { channelId, title: "Fixture Separate Season 2 - Ani-One Philippines" } },
           { id: "PLmatchedSeason123", snippet: { channelId, title: "Fixture Separate - Ani-One Philippines" } },
@@ -332,6 +338,7 @@ before(async () => {
       if (url.hostname === "www.googleapis.com" && url.pathname === "/youtube/v3/playlistItems") {
         const id = url.searchParams.get("playlistId");
         const ids = id === "PLfixture123" ? ["yt-valid001", "yt-blocked1", "yt-clip0001", "yt-other001", "yt-region01", "yt-noembed1"]
+          : id === "PLanikoto-order" ? ["yt-aniko001"]
           : id === "PLmatchedSeason123" ? ["yt-found001"] : ["yt-wrong001"];
         return Response.json({ items: ids.map(videoId => ({
           snippet: { resourceId: { videoId } }, contentDetails: { videoId },
@@ -340,6 +347,7 @@ before(async () => {
       if (url.hostname === "www.googleapis.com" && url.pathname === "/youtube/v3/videos") {
         const entries = {
           "yt-valid001": { title: "Fixture Anime Episode 1" },
+          "yt-aniko001": { title: "Fixture Anime Episode 1" },
           "yt-blocked1": { title: "Fixture Anime Episode 2", privacyStatus: "private" },
           "yt-clip0001": { title: "Fixture Anime Episode 3", duration: "PT5M" },
           "yt-other001": { title: "Fixture Anime Episode 4", channelId: "UC-not-allowlisted" },
@@ -364,7 +372,8 @@ before(async () => {
         episodes: id === 104578 ? 10 : id === 812347 || id === 812348 ? 12 : id === 812345 ? 6 : 1,
         status, nextAiringEpisode: id === 812347 ? { episode: 4 } : id === 812348 ? { episode: 1 } : undefined,
         genres: [], characters: { edges: [] }, relations: { nodes: [] }, recommendations: { nodes: [] },
-        externalLinks: id === 812345 ? [{ type: "STREAMING", url: "https://www.youtube.com/playlist?list=PLfixture123" }] : [],
+        externalLinks: id === 812345 ? [{ type: "STREAMING", url: "https://www.youtube.com/playlist?list=PLfixture123" }]
+          : id === 812349 ? [{ type: "STREAMING", url: "https://www.youtube.com/playlist?list=PLanikoto-order" }] : [],
       } } }), { headers: { "content-type": "application/json" } });
       }
       if (url.hostname === "api.ani.zip" || url.hostname === "api.jikan.moe") {
@@ -539,6 +548,21 @@ test("the watch stream publishes a ready source while another provider is pendin
   assert.deepEqual(interim?.sources.map(source => source.provider), ["consumet"])
   assert.equal(messages.at(-1).status, "ready")
   assert.deepEqual(messages.at(-1).sources.map(source => source.provider), ["consumet", "hianime"])
+})
+
+test("the watch stream delivers early YouTube sources and ranks AniKoto first once available", async () => {
+  const response = await fetch(base + "/api/store/watch?animeId=812349&episode=1&stream=1", {
+    headers: { Cookie: cookie }, signal: AbortSignal.timeout(8000),
+  })
+  assert.equal(response.status, 200)
+  const messages = (await response.text()).trim().split("\n").map(line => JSON.parse(line))
+  const interim = messages.find(message => message.status === "pending" && message.sources.some(source => source.type === "youtube"))
+  assert.equal(interim?.anikotoPending, true, "the stream should deliver YouTube while AniKoto is loading")
+  const completed = messages.at(-1)
+  assert.equal(completed.status, "ready")
+  assert.equal(completed.anikotoPending, false)
+  assert.equal(completed.sources[0]?.id, "anikoto-812349-1-sub")
+  assert.ok(completed.sources.some(source => source.type === "youtube"))
 })
 
 test("YouTube publisher playlists expose only eligible official episodes", async () => {

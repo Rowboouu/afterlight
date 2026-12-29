@@ -1,6 +1,6 @@
 import type { Progress, Settings, Source, SourceAvailability } from "./contracts"
 
-type SourceUpdate = { sources: Source[]; status: SourceAvailability }
+type SourceUpdate = { sources: Source[]; status: SourceAvailability; anikotoPending: boolean }
 type WatchData = SourceUpdate & { settings: Settings; progress: Progress | null; anivexaPending: boolean; serverTime: number; receivedAt: number }
 type WatchRequest = {
   initial: Promise<WatchData>

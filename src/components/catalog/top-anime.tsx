@@ -33,7 +33,7 @@ export function TopAnime({ rankings }: { rankings?: TopAnimeRankings }) {
   const entries = rankings?.[period] ?? []
   const leader = entries[0]
 
-  return <aside aria-labelledby="top-anime-title" className="rounded-xl border border-[var(--border)] bg-[var(--panel)] p-4 shadow-[0_12px_34px_-28px_rgba(0,0,0,.8)]">
+  return <aside aria-labelledby="top-anime-title" className="rounded-xl border border-[var(--border)] bg-[var(--panel)] p-4 shadow-[0_12px_34px_-28px_oklch(0_0_0_/_0.8)]">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <h2 id="top-anime-title" className="text-xl font-bold tracking-tight">Top Anime</h2>
       <SelectionPill label="Ranking period" value={period} options={periods} onChange={setPeriod}

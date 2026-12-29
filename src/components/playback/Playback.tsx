@@ -2,7 +2,7 @@
 
 import { PublisherLinks } from './PublisherLinks';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useOptimistic, useRef, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -23,10 +23,18 @@ type SaveState = 'idle' | 'saved' | 'saving' | 'error';
 type ProgressUpdate = { position: number; duration: number } | { started: true };
 type AnivexaLookup = 'idle' | 'loading' | 'unavailable';
 
+function defaultSourceIndex(sources: Source[], failed: ReadonlySet<string>, anikotoPending: boolean) {
+  const first = sources.findIndex(item => !failed.has(item.id));
+  // Leave an early YouTube result selectable while waiting for the preferred default.
+  return anikotoPending && sources[first]?.type === 'youtube' ? -1 : first;
+}
+
 export default function Playback({ anime, episode, episodes, knownEpisodes }: {
   anime: AnimeDetail; episode: number; episodes: number[]; knownEpisodes: number[];
 }) {
   const router = useRouter();
+  const [pendingEpisode, setPendingEpisode] = useOptimistic<number | null>(null);
+  const openingEpisode = pendingEpisode !== null;
   const videoRef = useRef<HTMLVideoElement>(null);
   const artRef = useRef<Artplayer | null>(null);
   const playerHostRef = useRef<HTMLDivElement>(null);
@@ -52,10 +60,11 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
   const [anivexaLookup, setAnivexaLookup] = useState<AnivexaLookup>('idle');
   const anivexaPending = anivexaLookup === 'loading';
   const anivexaPendingRef = useRef(false);
+  const anikotoPendingRef = useRef(false);
   const sourcesPendingRef = useRef(false);
   const [sourcesPending, setSourcesPending] = useState(false);
-  const [selected, setSelected] = useState(0);
-  const selectedRef = useRef(0);
+  const [selected, setSelected] = useState(-1);
+  const selectedRef = useRef(-1);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -85,10 +94,11 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
       setError('');
       setSources([]);
       sourcesRef.current = [];
-      selectSourceIndex(0);
+      selectSourceIndex(-1);
       failedSources.current.clear();
       setDeferredEpisodes([]);
       anivexaPendingRef.current = false;
+      anikotoPendingRef.current = false;
       setAnivexaLookup('idle');
       setLoading(true);
       try {
@@ -98,6 +108,8 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
         saveClock.current = { serverTime: data.serverTime, receivedAt: data.receivedAt };
         setSources(data.sources);
         sourcesRef.current = data.sources;
+        anikotoPendingRef.current = data.anikotoPending;
+        selectSourceIndex(defaultSourceIndex(data.sources, failedSources.current, data.anikotoPending));
         sourcesPendingRef.current = data.status === 'pending';
         setSourcesPending(sourcesPendingRef.current);
         anivexaPendingRef.current = Boolean(data.anivexaPending);
@@ -116,6 +128,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
         if (data.status === 'pending') {
           const receive: Parameters<typeof request.onSources>[0] = update => {
             if (signal.aborted) return;
+            anikotoPendingRef.current = update.anikotoPending;
             const current = sourcesRef.current[selectedRef.current];
             const viableCurrent = current && !failedSources.current.has(current.id);
             const ranked = update.sources.map(item => viableCurrent && item.url === current.url ? current : item);
@@ -127,14 +140,21 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
             const merged = [...ranked, ...additions];
             sourcesRef.current = merged;
             setSources(merged);
-            const next = viableCurrent ? merged.indexOf(current) : merged.findIndex(item => !failedSources.current.has(item.id));
-            selectSourceIndex(Math.max(0, next));
+            const next = viableCurrent ? merged.indexOf(current) : defaultSourceIndex(merged, failedSources.current, update.anikotoPending);
+            selectSourceIndex(next);
             if (next >= 0) setError('');
             else if (update.status !== 'pending' && !anivexaPendingRef.current) setError(update.status === 'empty' ? 'No playback source was found for this episode.' : 'Some playback providers are temporarily unavailable.');
           };
           unsubscribe = request.onSources(receive);
           void request.completion.then(receive).catch(() => {
-            if (!signal.aborted && !anivexaPendingRef.current && !sourcesRef.current.some(item => !failedSources.current.has(item.id))) {
+            if (signal.aborted) return;
+            anikotoPendingRef.current = false;
+            const current = sourcesRef.current[selectedRef.current];
+            if (current && !failedSources.current.has(current.id)) return;
+            const fallback = defaultSourceIndex(sourcesRef.current, failedSources.current, false);
+            selectSourceIndex(fallback);
+            if (fallback >= 0) setError('');
+            else if (!anivexaPendingRef.current) {
               setError('The remaining playback sources could not be loaded.');
             }
           }).finally(() => {
@@ -186,7 +206,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
         const merged = [...sourcesRef.current, ...additions];
         sourcesRef.current = merged;
         setSources(merged);
-        const viableIndex = merged.findIndex(item => !failedSources.current.has(item.id));
+        const viableIndex = defaultSourceIndex(merged, failedSources.current, anikotoPendingRef.current);
         if (viableIndex >= 0 && (!selectedSource || failedSources.current.has(selectedSource.id))) {
           selectSourceIndex(viableIndex);
           setResume(playbackPositionRef.current);
@@ -263,7 +283,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
     const failed = source;
     if (!failed) return;
     failedSources.current.add(failed.id);
-    const alternate = sourcesRef.current.findIndex(candidate => !failedSources.current.has(candidate.id));
+    const alternate = defaultSourceIndex(sourcesRef.current, failedSources.current, anikotoPendingRef.current);
     if (alternate >= 0) {
       setResume(playbackPositionRef.current);
       selectSourceIndex(alternate);
@@ -271,6 +291,9 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
       setQualityLevel(-1);
       setAudioTracks([]);
       setAudioTrack(-1);
+    } else if (sourcesPendingRef.current || anivexaPendingRef.current) {
+      setResume(playbackPositionRef.current);
+      selectSourceIndex(-1);
     } else {
       if (!anivexaPendingRef.current && !sourcesPendingRef.current) setError('Playback is unavailable from the configured sources.');
     }
@@ -319,7 +342,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
       const instance = new Artplayer({ container: host, url: source.url, type: source.type === 'hls' ? 'm3u8' : source.type,
         poster: artwork,
         autoplay: settings?.autoplay ?? false, playbackRate: true, setting: true, pip: true, hotkey: false,
-        fullscreen: true, fullscreenWeb: true, aspectRatio: true, theme: '#ffbd67', customType,
+        fullscreen: true, fullscreenWeb: true, aspectRatio: true, theme: 'oklch(0.84249992 0.12795868 71.81301135)', customType,
       });
       art = instance;
       artRef.current = instance;
@@ -360,6 +383,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
   }, [caption, source]);
 
   useEffect(() => {
+    if (openingEpisode) return;
     const onKey = (event: KeyboardEvent) => {
       if ((event.target as HTMLElement)?.closest('input, textarea, select, button, a, [role=listbox], [contenteditable=true]')) return;
       const video = videoRef.current;
@@ -372,11 +396,16 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [openingEpisode]);
 
   const goEpisode = (num: number) => {
-    preloadWatch(anime.id, num);
-    router.push(`/watch/${anime.id}/${num}`);
+    if (num === episode || openingEpisode) return;
+    videoRef.current?.pause();
+    startTransition(() => {
+      setPendingEpisode(num);
+      preloadWatch(anime.id, num);
+      router.push(`/watch/${anime.id}/${num}`);
+    });
   };
   const previous = availableEpisodes.filter((n) => n < episode).at(-1) ?? null;
   const next = availableEpisodes.find((n) => n > episode) ?? null;
@@ -451,18 +480,23 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
         <section className="watch-main" aria-label={playerTitle}>
           <div className="watch-player">
             <div className="video-frame">
-              {videoId ? <YouTubeEpisode key={source.id} videoId={videoId} title={playerTitle} autoplay={settings?.autoplay ?? false} speed={settings?.speed ?? 1} resume={resume ?? 0} onSave={saveAt} onEnded={() => endedRef.current()} onError={failSource} />
-                : community ? <CommunityEpisode key={source.id} url={source.url} title={playerTitle} autoplay={settings?.autoplay ?? false} artwork={artwork} onStart={saveLaunch} /> : <div ref={playerHostRef} className="artplayer-mount" />}
-              {loading && artwork && <Image src={artwork} alt="" fill sizes="(max-width: 760px) 100vw, 70vw" className="object-cover" />}
-              {loading && <div className="video-message video-message--loading" role="status">Loading episode…</div>}
-              {!loading && (anivexaPending || sourcesPending) && !source && <div className="video-message video-message--loading" role="status">Checking for episode sources…</div>}
-              {error && <div className="video-message" role="status"><p>{error}</p>{videoId ? <a href={source.url} target="_blank" rel="noreferrer">Open the episode on YouTube</a> : <Link href="/settings#sources">Manage sources</Link>}</div>}
-              {optionalSkip && <button className="skip-chip" type="button" onClick={() => { if (videoRef.current) videoRef.current.currentTime = optionalSkip.end; setShowSkip(null); }}>Skip {showSkip}</button>}
+              {videoId ? !openingEpisode && <YouTubeEpisode key={source.id} videoId={videoId} title={playerTitle} autoplay={settings?.autoplay ?? false} speed={settings?.speed ?? 1} resume={resume ?? 0} onSave={saveAt} onEnded={() => endedRef.current()} onError={failSource} />
+                : community ? !openingEpisode && <CommunityEpisode key={source.id} url={source.url} title={playerTitle} autoplay={settings?.autoplay ?? false} artwork={artwork} onStart={saveLaunch} />
+                : <div ref={playerHostRef} className="artplayer-mount" inert={openingEpisode} />}
+              {(openingEpisode || loading || (!source && sourcesPending)) && artwork && <Image src={artwork} alt="" fill sizes="(max-width: 760px) 100vw, 70vw" className="object-cover" />}
+              {openingEpisode || loading ? <div className="video-message video-message--loading" role="status">
+                <LoaderCircle className="motion-safe:animate-spin" size={21} aria-hidden="true" />
+                {openingEpisode ? `Opening episode ${pendingEpisode}…` : `Loading episode ${episode}…`}
+              </div> : <>
+                {(anivexaPending || sourcesPending) && !source && !error && <div className="video-message video-message--loading" role="status">Checking for episode sources…</div>}
+                {error && <div className="video-message" role="status"><p>{error}</p>{videoId ? <a href={source.url} target="_blank" rel="noreferrer">Open the episode on YouTube</a> : <Link href="/settings#sources">Manage sources</Link>}</div>}
+                {optionalSkip && <button className="skip-chip" type="button" onClick={() => { if (videoRef.current) videoRef.current.currentTime = optionalSkip.end; setShowSkip(null); }}>Skip {showSkip}</button>}
+              </>}
             </div>
             <div className="watch-toolbar">
               <div className="episode-arrows" role="group" aria-label="Episode navigation">
-                <button type="button" disabled={previous === null} onClick={() => previous !== null && goEpisode(previous)}><ChevronLeft size={16} aria-hidden="true" />Previous</button>
-                <button type="button" disabled={next === null} onClick={() => next !== null && goEpisode(next)}>Next<ChevronRight size={16} aria-hidden="true" /></button>
+                <button type="button" disabled={openingEpisode || previous === null} onClick={() => previous !== null && goEpisode(previous)}><ChevronLeft size={16} aria-hidden="true" />Previous</button>
+                <button type="button" disabled={openingEpisode || next === null} onClick={() => next !== null && goEpisode(next)}>Next<ChevronRight size={16} aria-hidden="true" /></button>
               </div>
               <div className="watch-preferences">
                 {nativePlayer && <button type="button" onClick={() => void togglePiP()}><PictureInPicture2 size={15} aria-hidden="true" />Picture in picture</button>}
@@ -489,7 +523,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
                     {Icon && <Icon size={14} aria-hidden="true" />}{label}
                   </span>
                   <div className="watch-source-choices">
-                    {grouped[key].map(({ source: item, index }) => <button type="button" key={item.id} aria-pressed={index === selected} onClick={() => selectSource(index)}>
+                    {grouped[key].map(({ source: item, index }) => <button type="button" key={item.id} disabled={openingEpisode} aria-pressed={index === selected} onClick={() => selectSource(index)}>
                       {item.label}{item.quality ? ` · ${item.quality}` : ''}
                     </button>)}
                   </div>
@@ -510,7 +544,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
               </div>}
               {videoId && <a className="watch-back underline underline-offset-4" href={source.url} target="_blank" rel="noreferrer">Watch on YouTube</a>}
               {community && <div className="flex items-center gap-3">
-                <p className="watch-save pl-3">Resume timing is unavailable for MegaPlay.</p>
+                <p className="watch-save pl-3">Resume timing is unavailable for this player.{settings?.autoNext && ' Use Next to continue after this episode.'}</p>
                 {(settings?.autoplay || saveState === 'error') && saveState !== 'saved' && (
                   <button type="button" className="watch-save underline underline-offset-4" disabled={saveState === 'saving'} onClick={saveLaunch}>
                     {saveState === 'error' ? 'Retry adding to watch history' : 'Add to watch history'}
@@ -521,7 +555,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
           </section>}
           <PublisherLinks links={anime.publisherLinks} />
         </section>
-        <WatchEpisodes episodes={availableEpisodes} knownEpisodes={confirmedEpisodes} episode={episode} loading={checkingEpisodes || anivexaPending}
+        <WatchEpisodes episodes={availableEpisodes} knownEpisodes={confirmedEpisodes} episode={episode} pendingEpisode={pendingEpisode} loading={checkingEpisodes || anivexaPending}
           onSelect={number => { if (number !== episode) goEpisode(number); }} />
         <WatchAnimeInfo anime={anime} />
         <WatchSidebar anime={anime} />

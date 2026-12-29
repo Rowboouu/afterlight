@@ -3,7 +3,7 @@
   z-index: 2;
   inset: 0;
   border-radius: inherit;
-  background: rgb(0 0 0 / 62%);
+  background: oklch(0 0 0 / 0.62);
   content: "";
   opacity: 0;
   pointer-events: none;
@@ -26,7 +26,7 @@
   border-radius: 15px;
   background: var(--panel);
   color: var(--foreground);
-  box-shadow: 0 22px 58px rgb(0 0 0 / 38%), 0 3px 12px rgb(0 0 0 / 18%);
+  box-shadow: 0 22px 58px oklch(0 0 0 / 0.38), 0 3px 12px oklch(0 0 0 / 0.18);
   overscroll-behavior: contain;
   scrollbar-color: var(--border) transparent;
   animation: anime-preview-enter 180ms cubic-bezier(.2, .75, .25, 1) both;
@@ -48,7 +48,7 @@
 .anime-card-preview__art::after {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, transparent 42%, rgb(10 9 13 / 42%));
+  background: linear-gradient(180deg in srgb, transparent 42%, oklch(0.14309539 0.00881332 296.99976487 / 0.42));
   content: "";
   pointer-events: none;
 }
@@ -78,7 +78,7 @@
   border: 1px solid color-mix(in srgb, var(--foreground) 18%, transparent);
   border-radius: 7px;
   background: color-mix(in srgb, var(--accent) 12%, var(--panel));
-  box-shadow: 0 4px 12px rgb(0 0 0 / 22%);
+  box-shadow: 0 4px 12px oklch(0 0 0 / 0.22);
 }
 
 .anime-card-preview__cover img {
