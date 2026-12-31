@@ -171,6 +171,20 @@ AFTERLIGHT_HIANIME_EPISODES={"123":{"1":"provider-title?ep=456"}}
 AFTERLIGHT_STREAM_HOSTS=media.example
 ```
 
+For a Consumet deployment that exposes ReAnime's server listings, enable FlixCloud embeds with the following settings. Each mapped episode uses the ReAnime series slug followed by `/episode/` and the upstream episode number. This example maps Episode 1 of both parts of *86 EIGHTY-SIX*.
+
+```dotenv
+AFTERLIGHT_CONSUMET_ORIGIN=https://wrapper.example
+AFTERLIGHT_CONSUMET_CATALOG=reanime
+AFTERLIGHT_CONSUMET_REANIME_EMBEDS=1
+AFTERLIGHT_CONSUMET_EPISODES={"116589":{"1":"86-eighty-six-3qq93f/episode/1"},"131586":{"1":"86-eighty-six-part-2-9g7f3d/episode/1"}}
+AFTERLIGHT_STREAM_HOSTS=flixcloud.cc
+```
+
+Afterlight obtains player links from `/anime/reanime/servers/<series-slug>/episode/<number>` and uses its existing FlixCloud player. The picker shows the server names because the listing does not supply audio labels. Add the episode mappings you want to enable. Use an HTTPS wrapper origin for hosted Afterlight. In local mode, a wrapper bound to `127.0.0.1` can also use an HTTP origin such as `http://127.0.0.1:3001`.
+
+For the private Consumet deployment, generate a new secret with `node -p "require('node:crypto').randomBytes(32).toString('hex')"`. Set the same value as `CONSUMET_API_SECRET` in both the Consumet and Afterlight projects. Add it as a Secret runtime environment variable in Vercel, then redeploy both projects. For local testing, put it in Consumet's `.env` and Afterlight's `.env.local`. Afterlight sends it only to the configured Consumet origin as a bearer token.
+
 ### API
 
 - `GET /api/catalog`, `/api/catalog/trending`, `/api/catalog/search`, `/api/catalog/{id}`

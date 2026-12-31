@@ -1,12 +1,15 @@
 import type { Item, Source } from '@/lib/contracts'
+import { FLIXCLOUD_EMBED_HOST, flixCloudEmbedUrl } from '../../lib/community-embed.ts'
 import type { VideoProvider } from './types'
-import { readBoundedJson } from '../bounded-upstream'
+import { readBoundedJson } from '../bounded-upstream.ts'
+import { hostedMode } from '../hosted/config.ts'
 
 const timeoutMs = 4_000
 const maxResponseBytes = 512_000
 
 type Manifest = Record<string, Record<string, string>>
 type Wrapper = 'consumet' | 'hianime'
+const reanimeEpisodeId = /^[a-z0-9][a-z0-9-]{0,249}\/episode\/[1-9]\d{0,4}$/
 
 function configuration(wrapper: Wrapper) {
   const prefix = wrapper === 'consumet' ? 'AFTERLIGHT_CONSUMET' : 'AFTERLIGHT_HIANIME'
@@ -14,14 +17,19 @@ function configuration(wrapper: Wrapper) {
   const rawHosts = process.env.AFTERLIGHT_STREAM_HOSTS?.trim()
   const rawManifest = process.env[`${prefix}_EPISODES`]?.trim()
   const catalog = process.env.AFTERLIGHT_CONSUMET_CATALOG?.trim()
+  const reanime = wrapper === 'consumet' && catalog === 'reanime' && process.env.AFTERLIGHT_CONSUMET_REANIME_EMBEDS === '1'
+  const secret = wrapper === 'consumet' ? process.env.CONSUMET_API_SECRET : undefined
+  if (secret !== undefined && (secret.length !== 64 || !/^[a-f0-9]+$/.test(secret))) return undefined
   if (!rawOrigin || !rawHosts || !rawManifest) return undefined
   if (wrapper === 'consumet' && (!catalog || !/^[a-z][a-z0-9-]*$/.test(catalog))) return undefined
 
   try {
     const origin = new URL(rawOrigin)
-    if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return undefined
+    const localReanime = reanime && !hostedMode() && origin.protocol === 'http:' && origin.hostname === '127.0.0.1'
+    if ((origin.protocol !== 'https:' && !localReanime) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) return undefined
     const mediaHosts = new Set(rawHosts.split(',').map(host => host.trim().toLowerCase()).filter(Boolean))
     if (!mediaHosts.size || [...mediaHosts].some(host => host.includes('/') || host.includes(':') || host === '*')) return undefined
+    if (reanime && !mediaHosts.has(FLIXCLOUD_EMBED_HOST)) return undefined
     const parsed: unknown = JSON.parse(rawManifest)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
     const manifest: Manifest = {}
@@ -29,13 +37,13 @@ function configuration(wrapper: Wrapper) {
       if (!/^[1-9]\d{0,11}$/.test(animeId) || !episodeMap || typeof episodeMap !== 'object' || Array.isArray(episodeMap)) continue
       const validEpisodes: Record<string, string> = {}
       for (const [episode, episodeId] of Object.entries(episodeMap)) {
-        if (/^[1-9]\d{0,5}$/.test(episode) && typeof episodeId === 'string' && episodeId.length > 0 && episodeId.length <= 300 && !/^\.{1,2}$/.test(episodeId)) {
+        if (/^[1-9]\d{0,5}$/.test(episode) && typeof episodeId === 'string' && episodeId.length > 0 && episodeId.length <= 300 && !/^\.{1,2}$/.test(episodeId) && (!reanime || reanimeEpisodeId.test(episodeId))) {
           validEpisodes[episode] = episodeId
         }
       }
       if (Object.keys(validEpisodes).length) manifest[animeId] = validEpisodes
     }
-    return Object.keys(manifest).length ? { origin, mediaHosts, manifest, catalog } : undefined
+    return Object.keys(manifest).length ? { origin, mediaHosts, manifest, catalog, reanime, secret } : undefined
   } catch { return undefined }
 }
 
@@ -86,23 +94,54 @@ function normalizeSources(payload: unknown, wrapper: Wrapper, label: string, ani
   })
 }
 
+function reanimeEmbeds(payload: unknown, animeId: number, episode: number): Source[] {
+  if (!Array.isArray(payload)) return []
+  const sources = new Map<string, Source>()
+  const variants = new Map<string, number>()
+  for (const [index, row] of payload.slice(0, 30).entries()) {
+    if (!row || typeof row !== 'object') continue
+    const server = row as { name?: unknown; url?: unknown }
+    const embed = flixCloudEmbedUrl(server.url)
+    if (!embed || sources.has(embed.href)) continue
+    const name = typeof server.name === 'string' && /^[\w .-]{1,32}$/.test(server.name.trim())
+      ? server.name.trim()
+      : 'FlixCloud'
+    const variant = (variants.get(name) ?? 0) + 1
+    variants.set(name, variant)
+    sources.set(embed.href, {
+      id: `consumet-reanime-${animeId}-${episode}-${index}`,
+      provider: 'consumet',
+      label: `ReAnime (${name}${variant > 1 ? ` ${variant}` : ''})`,
+      url: embed.href,
+      type: 'embed',
+    })
+  }
+  return [...sources.values()]
+}
+
 async function episodeSources(wrapper: Wrapper, label: string, animeId: number, episode: number): Promise<Source[]> {
   const config = configuration(wrapper)
   const episodeId = config?.manifest[String(animeId)]?.[String(episode)]
   if (!config || !episodeId) return []
 
   const endpoint = wrapper === 'consumet'
-    ? new URL(`/anime/${config.catalog}/watch/${encodeURIComponent(episodeId)}`, config.origin)
+    ? new URL(config.reanime
+      ? `/anime/reanime/servers/${episodeId}`
+      : `/anime/${config.catalog}/watch/${encodeURIComponent(episodeId)}`, config.origin)
     : new URL('/api/v2/hianime/episode/sources', config.origin)
   if (wrapper === 'hianime') endpoint.searchParams.set('animeEpisodeId', episodeId)
   const response = await fetch(endpoint, {
     signal: AbortSignal.timeout(timeoutMs),
-    headers: { accept: 'application/json' },
+    headers: {
+      accept: 'application/json',
+      ...(config.secret ? { Authorization: `Bearer ${config.secret}` } : {}),
+    },
     redirect: 'error',
   })
   if (response.status === 404) return []
   if (!response.ok) throw new Error('Community wrapper unavailable')
   const payload = await readBoundedJson(response, maxResponseBytes, 'Community wrapper response too large')
+  if (config.reanime) return reanimeEmbeds(payload, animeId, episode)
   return normalizeSources(payload, wrapper, label, animeId, episode, config.mediaHosts)
 }
 
