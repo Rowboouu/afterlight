@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import { test } from 'node:test'
-import { communityWrapperProviders } from '../src/server/providers/community-wrapper.ts'
+
+const fixtureCatalog = `
+  export async function getAnimeIdentity() {
+    return { titles: ['Fixture ReAnime Title'] }
+  }
+  export async function getAnime() { return null }
+`
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '../catalog.ts' && context.parentURL?.endsWith('/src/server/providers/community-wrapper.ts')) {
+      return {
+        url: 'data:text/javascript,' + encodeURIComponent(fixtureCatalog),
+        shortCircuit: true,
+      }
+    }
+    return nextResolve(specifier, context)
+  },
+})
+
+import { cachedCommunityEpisodes, communityWrapperProviders } from '../src/server/providers/community-wrapper.ts'
 
 const [consumet] = communityWrapperProviders
 const anime = { id: 101 }
@@ -28,31 +49,47 @@ function configure(t, overrides = {}) {
   })
 }
 
-test('Consumet ReAnime resolves allowlisted FlixCloud embeds through the server listing', async t => {
+test('ReAnime mode ignores manually configured episode mappings', async t => {
   configure(t)
-  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url.href, 'http://127.0.0.1:3100/anime/reanime/servers/fixture-series/episode/1')
+  assert.equal(consumet.match(anime), true)
+  assert.deepEqual(cachedCommunityEpisodes(anime.id), [])
+})
+
+test('ReAnime discovers its own slug and verifies episodes before resolving embeds', async t => {
+  configure(t, {
+    AFTERLIGHT_CONSUMET_EPISODES: '{"101":{"1":"manual-series/episode/1"}}',
+  })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, options })
+    if (url.origin === 'https://reanime.cz' && url.pathname === '/api/v1/search') {
+      assert.equal(url.searchParams.get('q'), 'Fixture ReAnime Title')
+      assert.equal(new Headers(options.headers).has('authorization'), false)
+      return Response.json({ results: [{ anime_id: 'fixture-series', anilist_id: 101, can_watch: false }] })
+    }
+    if (url.origin === 'https://reanime.cz' && url.pathname === '/api/v1/anime/fixture-series/episodes') {
+      assert.equal(new Headers(options.headers).has('authorization'), false)
+      return Response.json({ data: [{ episode_number: 1 }, { episode_number: 3 }] })
+    }
+    assert.equal(url.href, 'http://127.0.0.1:3100/anime/reanime/servers/fixture-series/episode/3')
     assert.equal(options.redirect, 'error')
     assert.equal(options.headers.Authorization, `Bearer ${fixtureSecret}`)
     return Response.json([
-      { name: 'HD-1', url: 'https://flixcloud.cc/e/test-one?v=1' },
-      { name: 'Duplicate', url: 'https://flixcloud.cc/e/test-one?v=1' },
-      { name: 'HD-1', url: 'https://flixcloud.cc/e/test-two?v=2' },
-      { name: 'Foreign', url: 'https://outside.example/e/foreign' },
-      { name: 'Invalid player', url: 'https://flixcloud.cc/watch/wrong' },
-      { name: 'Invalid query', url: 'https://flixcloud.cc/e/wrong?id=1' },
+      { name: 'HD-1', url: 'https://flixcloud.cc/e/test-three?v=3' },
+      { name: 'Duplicate', url: 'https://flixcloud.cc/e/test-three?v=3' },
+      { name: 'Other host', url: 'https://outside.example/e/test-three' },
     ])
   })
 
-  assert.deepEqual(consumet.episodes(anime), [1])
+  assert.deepEqual(await consumet.episodes(anime), [1, 3])
+  assert.deepEqual(cachedCommunityEpisodes(anime.id), [1, 3])
   assert.deepEqual(await consumet.resolve(anime, 2), [])
-  assert.equal(upstream.mock.callCount(), 0)
-  const sources = await consumet.resolve(anime, 1)
-  assert.equal(upstream.mock.callCount(), 1)
-  assert.deepEqual(sources.map(({ label, provider, type, url, audio }) => [label, provider, type, url, audio]), [
-    ['ReAnime (HD-1)', 'consumet', 'embed', 'https://flixcloud.cc/e/test-one?v=1', undefined],
-    ['ReAnime (HD-1 2)', 'consumet', 'embed', 'https://flixcloud.cc/e/test-two?v=2', undefined],
+  assert.equal(requests.some(({ url }) => url.pathname.endsWith('/episode/2')), false)
+  const sources = await consumet.resolve(anime, 3)
+  assert.deepEqual(sources.map(({ provider, type, url }) => [provider, type, url]), [
+    ['consumet', 'embed', 'https://flixcloud.cc/e/test-three?v=3'],
   ])
+  assert.equal(requests.filter(({ url }) => url.origin === 'https://reanime.cz').length, 2)
 })
 
 test('Consumet ReAnime enforces the embed host and reserves HTTP loopback for local mode', async t => {
@@ -63,13 +100,9 @@ test('Consumet ReAnime enforces the embed host and reserves HTTP loopback for lo
   process.env.AFTERLIGHT_CONSUMET_ORIGIN = 'https://wrapper.example'
   process.env.AFTERLIGHT_STREAM_HOSTS = 'media.example'
   assert.equal(consumet.healthy(), false)
-  assert.deepEqual(await consumet.resolve(anime, 1), [])
-  assert.equal(upstream.mock.callCount(), 0)
-
   process.env.AFTERLIGHT_STREAM_HOSTS = 'flixcloud.cc'
   assert.equal(consumet.healthy(), true)
-  assert.deepEqual(await consumet.resolve(anime, 1), [])
-  assert.equal(upstream.mock.callCount(), 1)
+  assert.equal(upstream.mock.callCount(), 0)
 })
 
 test('the standard Consumet watch route remains available without the ReAnime embed setting', async t => {

@@ -3,13 +3,23 @@ import { FLIXCLOUD_EMBED_HOST, flixCloudEmbedUrl } from '../../lib/community-emb
 import type { VideoProvider } from './types'
 import { readBoundedJson } from '../bounded-upstream.ts'
 import { hostedMode } from '../hosted/config.ts'
+import { canDiscoverReanime, cachedReanimeEpisodes, discoverReanime } from './reanime-catalog.ts'
 
 const timeoutMs = 4_000
 const maxResponseBytes = 512_000
 
 type Manifest = Record<string, Record<string, string>>
 type Wrapper = 'consumet' | 'hianime'
-const reanimeEpisodeId = /^[a-z0-9][a-z0-9-]{0,249}\/episode\/[1-9]\d{0,4}$/
+
+async function discoverReanimeTitle(animeId: number) {
+  return discoverReanime(animeId, async () => {
+    const catalog = await import('../catalog.ts')
+    const identity = await catalog.getAnimeIdentity(animeId)
+    if (identity?.titles.length) return identity.titles
+    const anime = await catalog.getAnime(animeId)
+    return anime ? [anime.title, anime.english, anime.romaji, anime.native].filter((title): title is string => Boolean(title?.trim())) : []
+  })
+}
 
 function configuration(wrapper: Wrapper) {
   const prefix = wrapper === 'consumet' ? 'AFTERLIGHT_CONSUMET' : 'AFTERLIGHT_HIANIME'
@@ -20,7 +30,7 @@ function configuration(wrapper: Wrapper) {
   const reanime = wrapper === 'consumet' && catalog === 'reanime' && process.env.AFTERLIGHT_CONSUMET_REANIME_EMBEDS === '1'
   const secret = wrapper === 'consumet' ? process.env.CONSUMET_API_SECRET : undefined
   if (secret !== undefined && (secret.length !== 64 || !/^[a-f0-9]+$/.test(secret))) return undefined
-  if (!rawOrigin || !rawHosts || !rawManifest) return undefined
+  if (!rawOrigin || !rawHosts || (!reanime && !rawManifest)) return undefined
   if (wrapper === 'consumet' && (!catalog || !/^[a-z][a-z0-9-]*$/.test(catalog))) return undefined
 
   try {
@@ -30,20 +40,20 @@ function configuration(wrapper: Wrapper) {
     const mediaHosts = new Set(rawHosts.split(',').map(host => host.trim().toLowerCase()).filter(Boolean))
     if (!mediaHosts.size || [...mediaHosts].some(host => host.includes('/') || host.includes(':') || host === '*')) return undefined
     if (reanime && !mediaHosts.has(FLIXCLOUD_EMBED_HOST)) return undefined
-    const parsed: unknown = JSON.parse(rawManifest)
+    const parsed: unknown = JSON.parse(reanime ? '{}' : rawManifest ?? '{}')
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
     const manifest: Manifest = {}
     for (const [animeId, episodeMap] of Object.entries(parsed)) {
       if (!/^[1-9]\d{0,11}$/.test(animeId) || !episodeMap || typeof episodeMap !== 'object' || Array.isArray(episodeMap)) continue
       const validEpisodes: Record<string, string> = {}
       for (const [episode, episodeId] of Object.entries(episodeMap)) {
-        if (/^[1-9]\d{0,5}$/.test(episode) && typeof episodeId === 'string' && episodeId.length > 0 && episodeId.length <= 300 && !/^\.{1,2}$/.test(episodeId) && (!reanime || reanimeEpisodeId.test(episodeId))) {
+        if (/^[1-9]\d{0,5}$/.test(episode) && typeof episodeId === 'string' && episodeId.length > 0 && episodeId.length <= 300 && !/^\.{1,2}$/.test(episodeId)) {
           validEpisodes[episode] = episodeId
         }
       }
       if (Object.keys(validEpisodes).length) manifest[animeId] = validEpisodes
     }
-    return Object.keys(manifest).length ? { origin, mediaHosts, manifest, catalog, reanime, secret } : undefined
+    return reanime || Object.keys(manifest).length ? { origin, mediaHosts, manifest, catalog, reanime, secret } : undefined
   } catch { return undefined }
 }
 
@@ -121,8 +131,15 @@ function reanimeEmbeds(payload: unknown, animeId: number, episode: number): Sour
 
 async function episodeSources(wrapper: Wrapper, label: string, animeId: number, episode: number): Promise<Source[]> {
   const config = configuration(wrapper)
-  const episodeId = config?.manifest[String(animeId)]?.[String(episode)]
-  if (!config || !episodeId) return []
+  if (!config) return []
+  let episodeId = config.manifest[String(animeId)]?.[String(episode)]
+  if (config.reanime) {
+    if (!canDiscoverReanime(animeId)) return []
+    const discovered = await discoverReanimeTitle(animeId)
+    if (!discovered?.episodes.includes(episode)) return []
+    episodeId = `${discovered.slug}/episode/${episode}`
+  }
+  if (!episodeId) return []
 
   const endpoint = wrapper === 'consumet'
     ? new URL(config.reanime
@@ -150,10 +167,18 @@ function wrapperProvider(wrapper: Wrapper, label: string): VideoProvider {
     id: wrapper,
     label,
     match(anime: Pick<Item, 'id'>) {
-      return Boolean(configuration(wrapper)?.manifest[String(anime.id)])
+      const config = configuration(wrapper)
+      return Boolean(config && (config.reanime ? canDiscoverReanime(anime.id) : config.manifest[String(anime.id)]))
     },
-    episodes(anime: Pick<Item, 'id'>) {
-      const values = Object.keys(configuration(wrapper)?.manifest[String(anime.id)] ?? {})
+    async episodes(anime: Pick<Item, 'id'>) {
+      const config = configuration(wrapper)
+      if (!config) return []
+      if (config.reanime) {
+        if (!canDiscoverReanime(anime.id)) return []
+        const discovered = await discoverReanimeTitle(anime.id)
+        return discovered?.episodes ?? []
+      }
+      const values = Object.keys(config.manifest[String(anime.id)] ?? {})
       return values.map(Number).sort((a, b) => a - b)
     },
     resolve(anime: Pick<Item, 'id'>, episode: number) {
@@ -161,6 +186,21 @@ function wrapperProvider(wrapper: Wrapper, label: string): VideoProvider {
     },
     healthy() { return Boolean(configuration(wrapper)) },
   }
+}
+
+/** Cached and explicitly configured community episodes only; never starts ReAnime discovery. */
+export function cachedCommunityEpisodes(animeId: number): number[] {
+  const values = new Set<number>()
+  const consumet = configuration('consumet')
+  for (const wrapper of ['consumet', 'hianime'] as const) {
+    const config = wrapper === 'consumet' ? consumet : configuration('hianime')
+    if (config?.reanime) {
+      for (const episode of cachedReanimeEpisodes(animeId)) values.add(episode)
+    } else if (config) {
+      for (const episode of Object.keys(config.manifest[String(animeId)] ?? {})) values.add(Number(episode))
+    }
+  }
+  return [...values].sort((a, b) => a - b)
 }
 
 export const communityWrapperProviders = [

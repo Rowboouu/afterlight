@@ -156,7 +156,7 @@ Afterlight uses direct HLS, MP4, and WebM sources the browser can open without s
 
 On the watch page, Afterlight loads AniKoto and the other initial sources first. Anivexa then gets a separate request with a 50-second timeout. Its sources appear in the picker as they arrive, and playback continues on the selected source.
 
-Afterlight supports optional, server-configured Consumet-compatible and HiAnime v2-compatible services for authorized media. Supply each wrapper’s HTTPS origin and a JSON manifest that maps Afterlight anime IDs and episode numbers to wrapper episode IDs. For Consumet, also set the catalog used in `/anime/<catalog>/watch/<episode-id>`. HiAnime uses the wrapper’s default server and audio category.
+Afterlight supports optional, server-configured Consumet-compatible and HiAnime v2-compatible services for authorized media. For standard Consumet and HiAnime v2 setups, supply the wrapper’s HTTPS origin and a JSON manifest that maps Afterlight anime IDs and episode numbers to wrapper episode IDs. For standard Consumet, also set the catalog used in `/anime/<catalog>/watch/<episode-id>`. HiAnime uses the wrapper’s default server and audio category.
 
 Direct HTTPS HLS, MP4, and WebM URLs must use an exact hostname in the comma-separated `AFTERLIGHT_STREAM_HOSTS` list. The media host must allow playback from Afterlight’s origin. HiAnime responses with required request headers are skipped. See the [HiAnime streaming response](https://github.com/VoidX3D/hianime-api#readme).
 
@@ -171,17 +171,16 @@ AFTERLIGHT_HIANIME_EPISODES={"123":{"1":"provider-title?ep=456"}}
 AFTERLIGHT_STREAM_HOSTS=media.example
 ```
 
-For a Consumet deployment that exposes ReAnime's server listings, enable FlixCloud embeds with the following settings. Each mapped episode uses the ReAnime series slug followed by `/episode/` and the upstream episode number. This example maps Episode 1 of both parts of *86 EIGHTY-SIX*.
+For a Consumet deployment that exposes ReAnime's server listings, enable automatic ReAnime discovery with the following settings.
 
 ```dotenv
 AFTERLIGHT_CONSUMET_ORIGIN=https://wrapper.example
 AFTERLIGHT_CONSUMET_CATALOG=reanime
 AFTERLIGHT_CONSUMET_REANIME_EMBEDS=1
-AFTERLIGHT_CONSUMET_EPISODES={"116589":{"1":"86-eighty-six-3qq93f/episode/1"},"131586":{"1":"86-eighty-six-part-2-9g7f3d/episode/1"}}
 AFTERLIGHT_STREAM_HOSTS=flixcloud.cc
 ```
 
-Afterlight obtains player links from `/anime/reanime/servers/<series-slug>/episode/<number>` and uses its existing FlixCloud player. The picker shows the server names because the listing does not supply audio labels. Add the episode mappings you want to enable. Use an HTTPS wrapper origin for hosted Afterlight. In local mode, a wrapper bound to `127.0.0.1` can also use an HTTP origin such as `http://127.0.0.1:3001`.
+Afterlight searches ReAnime’s public catalog, verifies the exact AniList ID, and checks that ReAnime lists the requested episode. It then obtains player links from the configured Consumet deployment at `/anime/reanime/servers/<series-slug>/episode/<number>` and uses its existing FlixCloud player. ReAnime discovery ignores `AFTERLIGHT_CONSUMET_EPISODES`. The picker shows the server names because the listing does not supply audio labels. Use an HTTPS wrapper origin for hosted Afterlight. In local mode, a wrapper bound to `127.0.0.1` can also use an HTTP origin such as `http://127.0.0.1:3001`.
 
 For the private Consumet deployment, generate a new secret with `node -p "require('node:crypto').randomBytes(32).toString('hex')"`. Set the same value as `CONSUMET_API_SECRET` in both the Consumet and Afterlight projects. Add it as a Secret runtime environment variable in Vercel, then redeploy both projects. For local testing, put it in Consumet's `.env` and Afterlight's `.env.local`. Afterlight sends it only to the configured Consumet origin as a bearer token.
 

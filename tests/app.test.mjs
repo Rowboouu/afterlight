@@ -42,6 +42,8 @@ before(async () => {
     AFTERLIGHT_MODE: "local",
     ANIKOTO_API_SECRET: "a".repeat(64),
     AFTERLIGHT_ANIVEXA_ORIGIN: "",
+    AFTERLIGHT_CONSUMET_ORIGIN: "",
+    AFTERLIGHT_HIANIME_ORIGIN: "",
     AFTERLIGHT_YOUTUBE_API_KEY: "",
     VERCEL: "0",
     ANIME_DB_PATH: join(scratch, "test.sqlite"),

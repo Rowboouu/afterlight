@@ -395,6 +395,7 @@ before(async () => {
       AFTERLIGHT_CONSUMET_ORIGIN: "https://consumet.example",
       AFTERLIGHT_CONSUMET_CATALOG: "fixture",
       AFTERLIGHT_CONSUMET_EPISODES: '{"64340":{"1":"fixture-episode","3":"progressive-episode"}}',
+      CONSUMET_API_SECRET: "a".repeat(64),
       AFTERLIGHT_HIANIME_ORIGIN: "https://hianime-wrapper.example",
       AFTERLIGHT_HIANIME_EPISODES: '{"64340":{"1":"fixture-title?ep=1","2":"fixture-title?ep=2","3":"fixture-title?ep=3"}}',
       AFTERLIGHT_ANIVEXA_ORIGIN: "https://anivexa.example",
