@@ -30,6 +30,8 @@ const otherUser = { id: otherUserId, aud: "authenticated", email: "friend@exampl
 const usersByAuthorization = new Map([[`Bearer ${token}`, primaryUser], [`Bearer ${otherToken}`, otherUser]])
 const usernames = new Map([[userId, "member"]])
 const hostedSettings = new Map([[userId, { theme: "light", quality: "1080p", autoplay: true }]])
+let hostedAnivexaEnabled = false
+let hostedDisabledProviders = []
 const calls = []
 let app
 let upstream
@@ -178,6 +180,33 @@ before(async () => {
           image_slot: 1,
         }]))
       }
+      if (pathname === "/rest/v1/playback_provider_settings") {
+        calls.push({ table: "playback_provider_settings", method: request.method,
+          id: url.searchParams.get("id"), select: url.searchParams.get("select") })
+        if (request.method === "GET") {
+          return response.end(JSON.stringify(url.searchParams.get("id") === "eq.1"
+            ? [{ anivexa_enabled: hostedAnivexaEnabled, disabled_providers: hostedDisabledProviders }] : []))
+        }
+      }
+      if (pathname === "/rest/v1/rpc/set_playback_provider_enabled") {
+        const chunks = []
+        for await (const chunk of request) chunks.push(chunk)
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null
+        calls.push({ playbackProviderSettingsRpc: body })
+        const id = body?.p_provider_id
+        const nextAnivexaEnabled = id === "anivexa" ? Boolean(body.p_enabled) : hostedAnivexaEnabled
+        const nextDisabledProviders = id !== "anivexa" && typeof id === "string"
+          ? body.p_enabled ? hostedDisabledProviders.filter(value => value !== id) : [...new Set([...hostedDisabledProviders, id])]
+          : hostedDisabledProviders
+        const anyEnabled = body.p_eligible_ids.some(provider => provider === "anivexa"
+          ? nextAnivexaEnabled
+          : !nextDisabledProviders.includes(provider))
+        if (!anyEnabled) return response.end("null")
+        hostedAnivexaEnabled = nextAnivexaEnabled
+        hostedDisabledProviders = nextDisabledProviders
+        const result = { anivexa_enabled: hostedAnivexaEnabled, disabled_providers: hostedDisabledProviders }
+        return response.end(JSON.stringify(result))
+      }
     }
     const user = usersByAuthorization.get(request.headers.authorization)
     if (pathname === "/auth/v1/user" && request.headers.authorization === `Bearer ${staleToken}`) {
@@ -284,19 +313,14 @@ before(async () => {
           { url: "https://outside.example/fixture.mp4" },
         ] });
       }
+      if (url.origin === "https://consumet.example" && url.pathname === "/anime/fixture/watch/blocked-episode") {
+        return Response.json({ sources: [{ url: "https://outside.example/blocked.m3u8", isM3U8: true }] });
+      }
       if (url.origin === "https://consumet.example" && url.pathname === "/anime/fixture/watch/progressive-episode") {
         await new Promise(resolve => setTimeout(resolve, 850));
         return Response.json({ sources: [{ url: "https://media.example/progressive.m3u8", isM3U8: true }] });
       }
-      if (url.origin === "https://hianime-wrapper.example" && url.pathname === "/api/v2/hianime/episode/sources") {
-        const episodeId = url.searchParams.get("animeEpisodeId");
-        if (episodeId === "fixture-title?ep=3") await new Promise(resolve => setTimeout(resolve, 2200));
-        return Response.json({ success: true, data: {
-          anilistID: 64340,
-          headers: episodeId === "fixture-title?ep=2" ? { Referer: "https://private.example" } : {},
-          sources: [{ url: "https://media.example/fixture.mp4" }],
-        } });
-      }
+      if (url.origin === "https://hianime-wrapper.example") throw new Error("Unexpected legacy wrapper request");
       if (url.origin === "https://anivexa.example" && url.pathname === "/episodes/reanime/64340") {
         console.error("ANIVEXA_FIXTURE_FETCH " + url.pathname);
         return Response.json({ reanime: { episodes: {
@@ -394,10 +418,11 @@ before(async () => {
       AFTERLIGHT_INVITE_WEBHOOK_SECRET: "fixture shared key",
       AFTERLIGHT_CONSUMET_ORIGIN: "https://consumet.example",
       AFTERLIGHT_CONSUMET_CATALOG: "fixture",
-      AFTERLIGHT_CONSUMET_EPISODES: '{"64340":{"1":"fixture-episode","3":"progressive-episode"}}',
+      AFTERLIGHT_CONSUMET_EPISODES: '{"64340":{"1":"fixture-episode","2":"blocked-episode","3":"progressive-episode"}}',
       CONSUMET_API_SECRET: "a".repeat(64),
+      // Simulate a hosted deployment that still has legacy wrapper configuration.
       AFTERLIGHT_HIANIME_ORIGIN: "https://hianime-wrapper.example",
-      AFTERLIGHT_HIANIME_EPISODES: '{"64340":{"1":"fixture-title?ep=1","2":"fixture-title?ep=2","3":"fixture-title?ep=3"}}',
+      AFTERLIGHT_HIANIME_EPISODES: '{"64340":{"1":"fixture-title?ep=1"}}',
       AFTERLIGHT_ANIVEXA_ORIGIN: "https://anivexa.example",
       AFTERLIGHT_ANIVEXA_MEDIA_HOSTS: "media.anivexa.example,flixcloud.cc",
       AFTERLIGHT_YOUTUBE_API_KEY: "youtube-fixture-key",
@@ -454,6 +479,67 @@ test("hosted settings omit the legacy account theme and preserve playback prefer
   assert.equal(settings.autoplay, true)
 })
 
+const setProvider = (id, enabled, authCookie = makeCookie(otherToken), origin = base) => fetch(base + "/api/admin/playback-providers", {
+  method: "PUT", headers: { Cookie: authCookie, Origin: origin, "Content-Type": "application/json" },
+  body: JSON.stringify({ id, enabled }),
+})
+
+test("hosted provider toggles use the guarded RPC and only verified admins can change them", async () => {
+  hostedAnivexaEnabled = false
+  hostedDisabledProviders = []
+  const registry = async headers => (await (await fetch(base + "/api/store/providers", { headers })).json()).providers
+  const initialProviders = await registry({ Cookie: cookie })
+  assert.ok(!initialProviders.some(provider => provider.id === "anivexa"))
+  assert.ok(!initialProviders.some(provider => provider.id === "hianime"))
+  hostedDisabledProviders = initialProviders.map(provider => provider.id)
+  try {
+    const inheritedFallback = await registry({ Cookie: cookie })
+    assert.deepEqual(inheritedFallback.filter(provider => provider.healthy).map(provider => provider.id), ["remote"])
+  } finally {
+    hostedDisabledProviders = []
+  }
+  assert.ok(calls.some(call => call.table === "playback_provider_settings" && call.method === "GET"
+    && call.id === "eq.1" && call.select === "anivexa_enabled,disabled_providers"))
+  const memberSettings = await fetch(base + "/settings", { headers: { Cookie: cookie } })
+  assert.doesNotMatch(await memberSettings.text(), /Anivexa/)
+  const adminSettingsOff = await fetch(base + "/settings", { headers: { Cookie: makeCookie(otherToken) } })
+  const initialAdminHtml = await adminSettingsOff.text()
+  assert.match(initialAdminHtml, /aria-label="Anivexa"/)
+  assert.doesNotMatch(initialAdminHtml, /HiAnime|Open films|Wikimedia Commons|aria-label="(?:Open|Commons)"/i)
+  assert.equal((await setProvider("hianime", true)).status, 400)
+  assert.equal((await setProvider("anivexa", true, cookie)).status, 403)
+  assert.equal((await setProvider("anivexa", true, makeCookie(otherToken), "https://outside.example")).status, 403)
+  assert.ok(!(await registry({ Cookie: cookie })).some(provider => provider.id === "anivexa"))
+
+  const enabled = await setProvider("anivexa", true)
+  assert.equal(enabled.status, 200, await enabled.clone().text())
+  assert.ok((await registry({ Cookie: cookie })).some(provider => provider.id === "anivexa"))
+  const adminSettings = await fetch(base + "/settings", { headers: { Cookie: makeCookie(otherToken) } })
+  assert.match(await adminSettings.text(), /aria-label="Anivexa"/)
+  assert.ok(calls.some(call => call.playbackProviderSettingsRpc?.p_provider_id === "anivexa"
+    && call.playbackProviderSettingsRpc?.p_enabled === true
+    && Array.isArray(call.playbackProviderSettingsRpc?.p_eligible_ids)))
+  const disabled = await setProvider("anivexa", false)
+  assert.equal(disabled.status, 200, await disabled.clone().text())
+  assert.ok(!(await registry({ Cookie: cookie })).some(provider => provider.id === "anivexa"))
+  const disableRemote = await setProvider("remote", false)
+  assert.equal(disableRemote.status, 200, await disableRemote.clone().text())
+  const remoteSources = await fetch(base + "/api/store/sources?animeId=64340&episode=1", { headers: { Cookie: cookie } })
+  assert.equal(remoteSources.status, 200)
+  assert.ok((await remoteSources.json()).sources.every(source => source.provider !== "remote"))
+  assert.equal((await setProvider("remote", true)).status, 200)
+  const remaining = (await registry({ Cookie: cookie })).filter(provider => provider.healthy).map(provider => provider.id)
+  assert.ok(remaining.includes("remote") && remaining.includes("consumet"))
+  assert.ok(remaining.every(id => !["open", "commons"].includes(id)))
+  try {
+    const responses = await Promise.all(remaining.map(id => setProvider(id, false)))
+    assert.deepEqual(responses.map(response => response.status).sort(), [...remaining.slice(1).map(() => 200), 409])
+    assert.equal((await registry({ Cookie: cookie })).filter(provider => provider.healthy).length, 1)
+  } finally {
+    for (const id of remaining) assert.equal((await setProvider(id, true)).status, 200)
+  }
+})
+
 test("hosted theme sync persists independently from playback settings", async () => {
   const themeUrl = base + "/api/store/theme"
   assert.equal((await fetch(themeUrl)).status, 401)
@@ -503,16 +589,16 @@ test("hosted availability resolves cached MAL IDs and refreshes badges within fi
   assert.ok(expiresAt > Date.now() && expiresAt <= Date.now() + 5 * 60_000)
 })
 
-test("hosted playback merges AniKoto and compatible wrapper sources", async () => {
+test("hosted playback merges AniKoto, Consumet, and compatible Anivexa sources", async () => {
+  assert.equal((await setProvider("anivexa", true)).status, 200)
   const request = episode => fetch(base + `/api/store/sources?animeId=64340&episode=${episode}`, { headers: { Cookie: cookie } })
   const response = await request(1)
   assert.equal(response.status, 200)
   const { sources } = await response.json()
   assert.ok(sources.some(source => source.provider === "remote"))
-  const wrapperSources = sources.filter(source => ["consumet", "hianime"].includes(source.provider))
-  assert.deepEqual(wrapperSources.map(({ provider, url, type }) => [provider, url, type]), [
-    ["consumet", "https://media.example/fixture.m3u8", "hls"],
-    ["hianime", "https://media.example/fixture.mp4", "mp4"],
+  const consumet = sources.filter(source => source.provider === "consumet")
+  assert.deepEqual(consumet.map(({ url, type }) => [url, type]), [
+    ["https://media.example/fixture.m3u8", "hls"],
   ])
   const anivexa = sources.filter(source => /rean/i.test(source.label ?? "") || source.provider === "anivexa")
   assert.ok(anivexa.some(source => source.url === "https://media.anivexa.example/fixture.m3u8"), JSON.stringify(sources))
@@ -532,12 +618,10 @@ test("hosted playback merges AniKoto and compatible wrapper sources", async () =
   const catalog = await fetch(base + "/api/store/episodes?animeId=64340", { headers: { Cookie: cookie } })
   assert.equal(catalog.status, 200)
   assert.ok((await catalog.json()).episodes.includes(7))
-  const blocked = await request(2)
-  assert.equal(blocked.status, 200)
-  assert.ok(!(await blocked.json()).sources.some(source => source.provider === "hianime"))
+  assert.equal((await setProvider("anivexa", false)).status, 200)
 })
 
-test("the watch stream publishes a ready source while another provider is pending", async () => {
+test("the watch stream publishes a pending Consumet lookup and its playable source", async () => {
   const response = await fetch(base + "/api/store/watch?animeId=64340&episode=3&stream=1", {
     headers: { Cookie: cookie }, signal: AbortSignal.timeout(8000),
   })
@@ -545,10 +629,23 @@ test("the watch stream publishes a ready source while another provider is pendin
   const messages = (await response.text()).trim().split("\n").map(line => JSON.parse(line))
   assert.equal(messages[0].type, "initial")
   assert.deepEqual(messages[0].sources, [])
-  const interim = messages.find(message => message.type === "sources" && message.status === "pending")
-  assert.deepEqual(interim?.sources.map(source => source.provider), ["consumet"])
-  assert.equal(messages.at(-1).status, "ready")
-  assert.deepEqual(messages.at(-1).sources.map(source => source.provider), ["consumet", "hianime"])
+  assert.deepEqual(messages[0].providerLookups.find(lookup => lookup.id === "consumet"),
+    { id: "consumet", label: "Consumet", status: "pending" })
+  const completed = messages.at(-1)
+  assert.equal(completed.status, "ready")
+  assert.deepEqual(completed.sources.map(({ provider, url }) => [provider, url]), [
+    ["consumet", "https://media.example/progressive.m3u8"],
+  ])
+  assert.ok(!completed.providerLookups.some(lookup => lookup.id === "consumet"))
+  assert.ok(messages.every(message => !message.providerLookups.some(lookup => lookup.id === "official")))
+
+  const blocked = await fetch(base + "/api/store/watch?animeId=64340&episode=2&stream=1", {
+    headers: { Cookie: cookie }, signal: AbortSignal.timeout(8000),
+  })
+  assert.equal(blocked.status, 200)
+  const unavailable = JSON.parse((await blocked.text()).trim().split("\n").at(-1))
+  assert.ok(unavailable.sources.every(source => source.provider !== "consumet"))
+  assert.ok(unavailable.providerLookups.some(lookup => lookup.id === "consumet" && lookup.status === "unavailable"))
 })
 
 test("the watch stream delivers early YouTube sources and ranks AniKoto first once available", async () => {
@@ -559,9 +656,12 @@ test("the watch stream delivers early YouTube sources and ranks AniKoto first on
   const messages = (await response.text()).trim().split("\n").map(line => JSON.parse(line))
   const interim = messages.find(message => message.status === "pending" && message.sources.some(source => source.type === "youtube"))
   assert.equal(interim?.anikotoPending, true, "the stream should deliver YouTube while AniKoto is loading")
+  assert.ok(interim.providerLookups.some(lookup => lookup.label === "AniKoto" && lookup.status === "pending"))
   const completed = messages.at(-1)
   assert.equal(completed.status, "ready")
   assert.equal(completed.anikotoPending, false)
+  assert.ok(!completed.providerLookups.some(lookup => lookup.label === "AniKoto"))
+  assert.ok(messages.every(message => !message.providerLookups.some(lookup => lookup.id === "official")))
   assert.equal(completed.sources[0]?.id, "anikoto-812349-1-sub")
   assert.ok(completed.sources.some(source => source.type === "youtube"))
 })
@@ -583,14 +683,14 @@ test("YouTube publisher playlists expose only eligible official episodes", async
 })
 
 test("deferred Anivexa sources are fetched separately from the initial watch bundle", async () => {
+  assert.equal((await setProvider("anivexa", true)).status, 200)
   const start = output.length
   const response = await fetch(base + "/api/store/watch?animeId=64340&episode=1&deferAnivexa=1", { headers: { Cookie: cookie } })
   assert.equal(response.status, 200, await response.clone().text())
   const watch = await response.json()
   assert.equal(watch.anivexaPending, true)
   assert.ok(watch.sources.some(source => source.provider === "remote"), "AniKoto should be available immediately")
-  assert.ok(watch.sources.some(source => source.provider === "consumet" || source.provider === "hianime"),
-    "wrapper sources should be available immediately")
+  assert.ok(watch.sources.some(source => source.provider === "consumet"), "Consumet should be available immediately")
   assert.ok(watch.sources.every(source => source.provider !== "anivexa"), "deferred bundle must omit Anivexa sources")
   await delay(150)
   assert.doesNotMatch(output.slice(start), /ANIVEXA_FIXTURE_FETCH/,
@@ -609,6 +709,10 @@ test("deferred Anivexa sources are fetched separately from the initial watch bun
     "https://evil.example/e/foreign", "https://flixcloud.cc/e/inactive"].includes(source.url)))
   const invalid = await fetch(base + "/api/store/sources?animeId=64340&episode=1&provider=unknown", { headers: { Cookie: cookie } })
   assert.equal(invalid.status, 400)
+  assert.equal((await setProvider("anivexa", false)).status, 200)
+  const disabledWatch = await fetch(base + "/api/store/watch?animeId=64340&episode=1&deferAnivexa=1", { headers: { Cookie: cookie } })
+  assert.equal(disabledWatch.status, 200)
+  assert.equal((await disabledWatch.json()).anivexaPending, false)
 })
 
 test("hosted password sign-in resolves usernames and preserves only safe redirects", async () => {
@@ -954,8 +1058,8 @@ test("hosted anime details use cached episode artwork and claim title-only previ
 })
 
 test("hosted started progress writes are scoped to the verified account", async () => {
-  const anime = { id: -1, malId: null, title: "Big Buck Bunny", image: "https://images.example/bunny.jpg",
-    episodes: 1, year: null, genres: [], synopsis: "A short film.", rating: null }
+  const anime = { id: 812349, malId: null, title: "Hosted Progress Fixture", image: "https://images.example/hosted-fixture.jpg",
+    episodes: 1, year: null, genres: [], synopsis: "A progress fixture.", rating: null }
   const response = await fetch(base + "/api/store/progress", {
     method: "PUT", headers: { Cookie: cookie, Origin: base, "Content-Type": "application/json" },
     body: JSON.stringify({ anime, episode: 1, started: true }),
@@ -965,7 +1069,7 @@ test("hosted started progress writes are scoped to the verified account", async 
   assert.ok(writes.some(call => call.method === "POST" && call.body?.user_id === userId
     && call.body?.position === 0 && call.body?.duration === 0 && call.body?.episode === 1))
   assert.ok(writes.some(call => call.method === "PATCH" && call.filter === `eq.${userId}`
-    && call.animeFilter === "eq.-1" && call.episodeFilter === "eq.1"))
+    && call.animeFilter === "eq.812349" && call.episodeFilter === "eq.1"))
 })
 
 test("the profile username is the login name", async () => {

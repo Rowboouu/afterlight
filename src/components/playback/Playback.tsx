@@ -7,7 +7,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, Captions, ChevronLeft, ChevronRight, LoaderCircle, Maximize2, Mic, Minimize2, PictureInPicture2, X } from 'lucide-react';
-import type { AnimeDetail, Item, Source, Settings } from '@/lib/contracts';
+import type { AnimeDetail, Item, ProviderLookup, Source, Settings } from '@/lib/contracts';
 import { notifyWatchHistoryChanged } from '@/lib/watch-history';
 import { loadDeferredAnivexa, loadEpisodeAvailability, loadWatch, preloadWatch } from '@/lib/watch-episodes';
 import { youtubeVideoId } from '@/lib/youtube';
@@ -59,6 +59,10 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
   const availableEpisodes = useMemo(() => [...new Set([...episodes, ...confirmedEpisodes])].sort((a, b) => a - b), [episodes, confirmedEpisodes]);
   const [anivexaLookup, setAnivexaLookup] = useState<AnivexaLookup>('idle');
   const anivexaPending = anivexaLookup === 'loading';
+  const [providerLookups, setProviderLookups] = useState<ProviderLookup[]>([]);
+  const visibleLookups: ProviderLookup[] = anivexaLookup === 'idle' ? providerLookups : [
+    ...providerLookups, { id: 'anivexa', label: 'Anivexa', status: anivexaPending ? 'pending' : 'unavailable' },
+  ];
   const anivexaPendingRef = useRef(false);
   const anikotoPendingRef = useRef(false);
   const sourcesPendingRef = useRef(false);
@@ -100,6 +104,9 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
       anivexaPendingRef.current = false;
       anikotoPendingRef.current = false;
       setAnivexaLookup('idle');
+      setProviderLookups([]);
+      sourcesPendingRef.current = false;
+      setSourcesPending(false);
       setLoading(true);
       try {
         const request = loadWatch(anime.id, episode, signal);
@@ -108,6 +115,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
         saveClock.current = { serverTime: data.serverTime, receivedAt: data.receivedAt };
         setSources(data.sources);
         sourcesRef.current = data.sources;
+        setProviderLookups(data.providerLookups);
         anikotoPendingRef.current = data.anikotoPending;
         selectSourceIndex(defaultSourceIndex(data.sources, failedSources.current, data.anikotoPending));
         sourcesPendingRef.current = data.status === 'pending';
@@ -129,6 +137,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
           const receive: Parameters<typeof request.onSources>[0] = update => {
             if (signal.aborted) return;
             anikotoPendingRef.current = update.anikotoPending;
+            setProviderLookups(update.providerLookups);
             const current = sourcesRef.current[selectedRef.current];
             const viableCurrent = current && !failedSources.current.has(current.id);
             const ranked = update.sources.map(item => viableCurrent && item.url === current.url ? current : item);
@@ -149,6 +158,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
           void request.completion.then(receive).catch(() => {
             if (signal.aborted) return;
             anikotoPendingRef.current = false;
+            setProviderLookups(current => current.map(lookup => ({ ...lookup, status: 'unavailable' })));
             const current = sourcesRef.current[selectedRef.current];
             if (current && !failedSources.current.has(current.id)) return;
             const fallback = defaultSourceIndex(sourcesRef.current, failedSources.current, false);
@@ -507,9 +517,9 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
               </div>
             </div>
           </div>
-          {(sources.length > 0 || anivexaLookup !== 'idle') && <section className="watch-sources" aria-label="Playback sources">
+          {(sources.length > 0 || visibleLookups.length > 0) && <section className="watch-sources" aria-label="Playback sources">
             <div className="watch-source-note">
-              <p>You&rsquo;re watching <strong>Episode {episode}</strong>.</p>
+              <p>{source && <>You&rsquo;re watching </>}<strong>Episode {episode}</strong>{source && '.'}</p>
               {sources.length > 1 && <p>If the current source doesn&rsquo;t work, try another one.</p>}
             </div>
             <div className="watch-source-options">
@@ -529,13 +539,15 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
                   </div>
                 </div>
               ))}
-              {sourcesPending && sources.length > 0 && <span className="watch-save" role="status">Checking for more sources…</span>}
-              {anivexaLookup !== 'idle' && <div className="watch-source-status" role="status">
-                <button type="button" disabled>
-                  {anivexaPending ? <LoaderCircle className="motion-safe:animate-spin" size={14} aria-hidden="true" /> : <X size={14} aria-hidden="true" />}
-                  Anivexa <span>· {anivexaPending ? 'Loading…' : 'Unavailable'}</span>
-                </button>
-              </div>}
+              {sourcesPending && sources.length > 0 && !providerLookups.some(lookup => lookup.status === 'pending') && <span className="watch-save" role="status">Checking for more sources…</span>}
+              {visibleLookups.map(({ id, label, status }) => (
+                <div className="watch-source-status" key={id} role="status">
+                  <button type="button" disabled>
+                    {status === 'pending' ? <LoaderCircle className="motion-safe:animate-spin" size={14} aria-hidden="true" /> : <X size={14} aria-hidden="true" />}
+                    {label} <span>· {status === 'pending' ? 'Loading…' : 'Unavailable'}</span>
+                  </button>
+                </div>
+              ))}
               {nativePlayer && <div className="playback-controls">
                 <label>Speed<select value={playbackSpeed} onChange={event => { const speed = Number(event.target.value); setPlaybackSpeed(speed); if (videoRef.current) videoRef.current.playbackRate = speed; }}>{[0.75, 1, 1.25, 1.5, 2].map(speed => <option key={speed} value={speed}>{speed}×</option>)}</select></label>
                 {audioTracks.length > 0 && <label>Audio<select value={audioTrack} onChange={event => { const track = Number(event.target.value); setAudioTrack(track); if (hlsRef.current) hlsRef.current.audioTrack = track; }}><option value={-1}>Default</option>{audioTracks.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>}

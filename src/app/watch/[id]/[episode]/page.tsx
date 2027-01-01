@@ -23,7 +23,7 @@ export default async function WatchPage({ params }: Props) {
   const { id, episode } = await params;
   const animeId = Number(id);
   const episodeNumber = Number(episode);
-  if (!isAnimeId(animeId) || !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || episodeNumber > 10_000) notFound();
+  if (animeId < 1 || !isAnimeId(animeId) || !Number.isSafeInteger(episodeNumber) || episodeNumber < 1 || episodeNumber > 10_000) notFound();
   let anime: AnimeDetail | null = null;
   try { anime = await getAnime(animeId); } catch { /* A cached local record can still make local media playable. */ }
   if (!anime) try {

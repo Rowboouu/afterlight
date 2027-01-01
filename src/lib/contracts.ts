@@ -102,6 +102,17 @@ export interface LibraryEntry { anime: Item; status?: LibraryStatus; favorite: b
 export interface LibraryFlags { animeId: number; status?: LibraryStatus; favorite: boolean }
 export interface Progress { anime: Item; episode: number; position: number; duration: number; updatedAt: number }
 export type SourceAvailability = "ready" | "pending" | "empty" | "unavailable"
+export interface ProviderControl {
+  id: string
+  label: string
+  enabled: boolean
+  configured: boolean
+}
+export interface ProviderLookup {
+  id: string
+  label: string
+  status: "pending" | "unavailable"
+}
 export interface Settings {
   quality: string
   speed: number

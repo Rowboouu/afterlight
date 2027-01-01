@@ -1,7 +1,6 @@
 import type { AnimeDetail, CatalogSearchResult, Item, SearchFilters } from "@/lib/contracts"
 import { unstable_cache } from "next/cache"
 import { cached, graph, jikan, notFoundUpstream } from "./catalog-request"
-import { commonsFilms } from "./providers/commons"
 import { publisherLinks } from "./providers/publisher-links"
 
 const MAL_NAMESPACE = 1_000_000_000
@@ -17,25 +16,6 @@ function rememberIdentity(id: number, malId: number | undefined, names: (string 
   identities.set(id, identity)
   return identity
 }
-export const openFilm: AnimeDetail = {
-  id: -1,
-  title: "Big Buck Bunny",
-  english: "Big Buck Bunny",
-  cover: "/big-buck-bunny-poster.jpg",
-  banner: "/big-buck-bunny-banner.png",
-  description: "A gentle giant of a rabbit meets three woodland bullies in the Blender Foundation’s animated comedy. © 2008 Blender Foundation / www.bigbuckbunny.org. Creative Commons Attribution 3.0.",
-  genres: ["Comedy"],
-  studios: ["Blender Institute"],
-  year: 2008,
-  status: "FINISHED",
-  format: "MOVIE",
-  episodes: 1,
-  startDate: "2008-04-10",
-  characters: [],
-  related: [],
-  recommendations: [],
-}
-
 type DateParts = { year?: number; month?: number; day?: number }
 type AniMedia = {
   id: number
@@ -346,9 +326,6 @@ async function malDetail(malId: number, id: number): Promise<AnimeDetail | null>
 }
 
 export function getAnime(id: number): Promise<AnimeDetail | null> {
-  if (id === openFilm.id) return Promise.resolve(openFilm)
-  const archiveFilm = commonsFilms.find(film => film.id === id)
-  if (archiveFilm) return Promise.resolve(archiveFilm)
   if (!Number.isSafeInteger(id) || id < 1) return Promise.resolve(null)
   return cached(`anime:${id}`, 600, async () => {
     if (id >= MAL_NAMESPACE) return malDetail(id - MAL_NAMESPACE, id)

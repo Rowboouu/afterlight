@@ -41,9 +41,9 @@ before(async () => {
     ...process.env,
     AFTERLIGHT_MODE: "local",
     ANIKOTO_API_SECRET: "a".repeat(64),
-    AFTERLIGHT_ANIVEXA_ORIGIN: "",
+    AFTERLIGHT_ANIVEXA_ORIGIN: "https://anivexa.example",
+    AFTERLIGHT_ANIVEXA_MEDIA_HOSTS: "flixcloud.cc",
     AFTERLIGHT_CONSUMET_ORIGIN: "",
-    AFTERLIGHT_HIANIME_ORIGIN: "",
     AFTERLIGHT_YOUTUBE_API_KEY: "",
     VERCEL: "0",
     ANIME_DB_PATH: join(scratch, "test.sqlite"),
@@ -263,38 +263,31 @@ function mutate(path, method, payload, origin = base) {
   })
 }
 
-test("open film is discoverable and resolves its licensed source", async () => {
-  const detail = await req("/api/catalog/-1")
-  assert.equal(detail.status, 200)
-  assert.equal((await detail.json()).title, "Big Buck Bunny")
-  assert.equal((await req("/anime/-1")).status, 200)
-  assert.equal((await req("/watch/-1/1")).status, 200)
-  const episodes = await req("/api/store/episodes?animeId=-1")
-  assert.deepEqual((await episodes.json()).episodes, [1])
-  const sources = await req("/api/store/sources?animeId=-1&episode=1")
-  assert.ok((await sources.json()).sources.some(source => source.type === "mp4" && source.url.startsWith("https://")))
+test("retired bundled film ids are absent from catalog, detail, and playback", async () => {
+  for (const id of [-1, -2, -3]) {
+    assert.equal((await req(`/api/catalog/${id}`)).status, 404)
+    for (const path of [`/anime/${id}`, `/watch/${id}/1`]) {
+      const response = await req(path)
+      if (response.status !== 404) {
+        assert.equal(response.status, 200)
+        assert.match(await response.text(), /This page could not be found|NEXT_HTTP_ERROR_FALLBACK;404/)
+      }
+    }
+    assert.deepEqual(await (await req(`/api/store/episodes?animeId=${id}`)).json(), { episodes: [] })
+    assert.deepEqual(await (await req(`/api/store/sources?animeId=${id}&episode=1`)).json(), { sources: [] })
+  }
   const invalid = await req("/api/catalog/search?page=-1")
   assert.equal(invalid.status, 400)
 })
 
-test("Wikimedia Commons anime resolve public-domain Japanese films", async () => {
-  for (const [id, title] of [[-2, "Namakura Gatana"], [-3, "Tarō's Train"]]) {
-    const detail = await req(`/api/catalog/${id}`)
-    assert.equal(detail.status, 200)
-    assert.equal((await detail.json()).title, title)
-    const episodes = await req(`/api/store/episodes?animeId=${id}`)
-    assert.deepEqual((await episodes.json()).episodes, [1])
-    const response = await req(`/api/store/sources?animeId=${id}&episode=1`)
-    const data = await response.json()
-    assert.ok(data.sources.some(source => source.provider === "commons"
-      && source.type === "webm"
-      && source.url.startsWith("https://upload.wikimedia.org/")))
-  }
-})
-
-test("provider registry includes five providers and episode sources are capped at five", async () => {
+test("provider registry omits retired providers and episode sources are capped at five", async () => {
   const providers = await (await req("/api/store/providers")).json()
-  assert.deepEqual(providers.providers.map(provider => provider.id).sort(), ["commons", "local", "official", "open", "remote"])
+  assert.ok(providers.providers.some(provider => provider.id === "remote"))
+  assert.ok(providers.providers.some(provider => provider.id === "official"))
+  assert.ok(providers.providers.some(provider => provider.id === "local"))
+  assert.ok(providers.providers.every(provider => !["commons", "open"].includes(provider.id)))
+  const disabled = await req("/api/store/sources?animeId=101922&episode=1&provider=anivexa")
+  assert.deepEqual(await disabled.json(), { sources: [], episodes: [] })
 
   const animeId = 987654321
   const added = []
@@ -320,6 +313,41 @@ test("provider registry includes five providers and episode sources are capped a
       const item = configured.sources.find(source => source.url === url)
       if (item) await mutate(`providers?id=${encodeURIComponent(item.id)}`, "DELETE")
     }
+  }
+})
+
+test("local playback providers can be toggled by id and at least one configured provider stays enabled", async () => {
+  const providers = async () => (await (await req("/api/store/providers")).json()).providers
+  assert.ok(!(await providers()).some(provider => provider.id === "anivexa"))
+  const deferredOff = await req("/api/store/sources?animeId=64340&episode=1&provider=anivexa")
+  assert.deepEqual(await deferredOff.json(), { sources: [], episodes: [] })
+
+  const update = (payload, origin = base) => req("/api/admin/playback-providers", {
+    method: "PUT", headers: { Origin: origin, "Content-Type": "application/json" }, body: JSON.stringify(payload),
+  })
+  assert.equal((await update({ anivexaEnabled: true }, "https://outside.example")).status, 403)
+  assert.ok(!(await providers()).some(provider => provider.id === "anivexa"))
+  const enabled = await update({ id: "anivexa", enabled: true })
+  assert.equal(enabled.status, 200, await enabled.clone().text())
+  assert.deepEqual(Object.keys(await enabled.json()).sort(), ["providers"])
+  assert.ok((await providers()).some(provider => provider.id === "anivexa"))
+  const disabled = await update({ id: "anivexa", enabled: false })
+  assert.equal(disabled.status, 200, await disabled.clone().text())
+  assert.ok(!(await providers()).some(provider => provider.id === "anivexa"))
+  assert.deepEqual(await (await req("/api/store/sources?animeId=64340&episode=1&provider=anivexa")).json(), { sources: [], episodes: [] })
+
+  const active = (await providers()).filter(item => item.healthy)
+  assert.ok(active.length > 1)
+  try {
+    for (const provider of active.slice(0, -1)) {
+      const response = await update({ id: provider.id, enabled: false })
+      assert.equal(response.status, 200, await response.clone().text())
+    }
+    const last = await update({ id: active.at(-1).id, enabled: false })
+    assert.equal(last.status, 409, `${active.at(-1).id} was the last configured enabled provider`)
+    assert.deepEqual((await providers()).filter(item => item.healthy).map(item => item.id), [active.at(-1).id])
+  } finally {
+    for (const provider of active) assert.equal((await update({ id: provider.id, enabled: true })).status, 200)
   }
 })
 
@@ -668,7 +696,7 @@ test("a watch request refreshes a stale match when the selected episode is missi
 })
 
 test("same-origin library writes, progress, and selective history removal", async () => {
-  const anime = await (await req("/api/catalog/-1")).json()
+  const anime = await (await req("/api/catalog/1")).json()
   assert.equal((await mutate("library", "PUT", { anime, status: "watching" }, "https://unrelated.example")).status, 403)
   assert.equal((await mutate("library", "PUT", { anime, status: "watching", favorite: true })).status, 200)
   assert.equal((await mutate("progress", "PUT", { anime, episode: 1, position: 83, duration: 596 })).status, 200)
@@ -676,12 +704,12 @@ test("same-origin library writes, progress, and selective history removal", asyn
   assert.equal(saved.entries[0].status, "watching")
   assert.equal(saved.entries[0].favorite, true)
   assert.equal(saved.history[0].position, 83)
-  assert.equal((await mutate("history?animeId=-1&episode=1", "DELETE")).status, 200)
+  assert.equal((await mutate("history?animeId=1&episode=1", "DELETE")).status, 200)
   assert.equal((await (await req("/api/store/library")).json()).history.length, 0)
 })
 
 test("started progress creates an untimed history entry and replay preserves measured playback", async () => {
-  const anime = await (await req("/api/catalog/-1")).json()
+  const anime = await (await req("/api/catalog/1")).json()
   const started = await mutate("progress", "PUT", { anime, episode: 1, started: true })
   assert.equal(started.status, 200, await started.clone().text())
   let library = await (await req("/api/store/library")).json()
@@ -689,26 +717,30 @@ test("started progress creates an untimed history entry and replay preserves mea
   assert.equal(library.history[0].duration, 0)
   const home = await req("/")
   assert.equal(home.status, 200)
-  assert.match(await home.text(), /Recently watched[\s\S]*Big Buck Bunny/)
+  assert.match(await home.text(), /Recently watched[\s\S]*Cowboy Bebop/)
 
   assert.equal((await mutate("progress", "PUT", { anime, episode: 1, position: 83, duration: 596 })).status, 200)
   assert.equal((await mutate("progress", "PUT", { anime, episode: 1, started: true })).status, 200)
   library = await (await req("/api/store/library")).json()
   assert.equal(library.history[0].position, 83)
   assert.equal(library.history[0].duration, 596)
-  const watch = await (await req("/api/store/watch?animeId=-1&episode=1")).json()
+  const watch = await (await req("/api/store/watch?animeId=1&episode=1")).json()
   assert.equal(watch.progress.position, 83)
   assert.equal(watch.progress.duration, 596)
 })
 
 test("recent history keeps the last played episode per anime and retains the full watch log", async () => {
   const anime = await (await req("/api/catalog/1")).json()
+  const legacyFilm = { id: -1, title: "Big Buck Bunny", cover: "/big-buck-bunny-poster.jpg", genres: [] }
   try {
+    assert.equal((await mutate("progress", "PUT", { anime: legacyFilm, episode: 1, started: true })).status, 200)
+    await delay(10)
     assert.equal((await mutate("progress", "PUT", { anime, episode: 2, started: true })).status, 200)
     await delay(10)
     assert.equal((await mutate("progress", "PUT", { anime, episode: 1, started: true })).status, 200)
     const recent = await (await req("/api/store/history?group=anime&limit=2")).json()
     assert.deepEqual(recent.history.map(entry => [entry.anime.id, entry.episode]), [[1, 1], [-1, 1]])
+    assert.equal(recent.history[1].anime.cover, legacyFilm.cover)
 
     const { history } = await (await req("/api/store/history")).json()
     assert.deepEqual(history.filter(entry => entry.anime.id === 1).map(entry => entry.episode), [1, 2])
@@ -717,6 +749,7 @@ test("recent history keeps the last played episode per anime and retains the ful
     assert.doesNotMatch(home, /aria-label="Watch Cowboy Bebop, episode 2"/)
   } finally {
     assert.equal((await mutate("history?animeId=1", "DELETE")).status, 200)
+    assert.equal((await mutate("history?animeId=-1", "DELETE")).status, 200)
   }
 })
 
@@ -764,7 +797,7 @@ test("watch streams a configured source before an upstream lookup completes", as
       if (chunk.done) break
       final += chunk.value
     }
-    assert.equal(JSON.parse(final.trim()).status, "ready")
+    assert.equal(JSON.parse(final.trim().split("\n").at(-1)).status, "ready")
   } finally {
     await writeFile(testEnv.AFTERLIGHT_TEST_STREAM_RELEASE, "", "utf8")
     await mutate(`providers?id=${id}`, "DELETE")
@@ -774,7 +807,7 @@ test("watch streams a configured source before an upstream lookup completes", as
 test("local index exposes byte ranges through opaque media IDs", async () => {
   const media = join(scratch, "media")
   await mkdir(media)
-  await writeFile(join(media, "Big Buck Bunny E02.mp4"), "0123456789")
+  await writeFile(join(media, "Local Fixture E02.mp4"), "0123456789")
   await writeFile(join(media, "skip.txt"), "not a video")
   const index = await mutate("index", "POST", { directory: media, animeId: 1 })
   assert.equal(index.status, 200, await index.clone().text())
@@ -788,12 +821,12 @@ test("local index exposes byte ranges through opaque media IDs", async () => {
   assert.equal(await range.text(), "2345")
   assert.equal((await req(source.url, { headers: { Range: "bytes=100-" } })).status, 416)
   assert.equal((await req("/api/media/not-an-index-id")).status, 404)
-  await rm(join(media, "Big Buck Bunny E02.mp4"))
+  await rm(join(media, "Local Fixture E02.mp4"))
   assert.equal((await req(source.url)).status, 404)
 })
 
 test("authorized source settings validate and round-trip", async () => {
-  const source = { animeId: -1, episode: 1, label: "Alternate", type: "hls", url: "https://media.example/episode.m3u8" }
+  const source = { animeId: 812349, episode: 1, label: "Alternate", type: "hls", url: "https://media.example/episode.m3u8" }
   const blocked = await mutate("providers", "PUT", { ...source, url: "http://127.0.0.1/video.m3u8" })
   assert.equal(blocked.status, 400)
   const added = await mutate("providers", "PUT", source)

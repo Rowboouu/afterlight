@@ -31,7 +31,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
         {children}
         <footer className="site-footer">
           <Link className="brand" href="/">Afterlight</Link>
-          <div><Link href="/anime/-1">Open film</Link><Link href="/settings">Media settings</Link></div>
+          <div><Link href="/settings">Media settings</Link></div>
           <span>Catalog by AniList and Jikan</span>
         </footer>
       </body>

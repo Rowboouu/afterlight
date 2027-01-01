@@ -1,4 +1,5 @@
 import { Readable } from "node:stream"
+import { isProviderEnabled, readSourceProviderSettings } from "@/server/providers"
 import { openMediaFile } from "@/server/providers/local"
 import { localRead } from "@/server/local-request"
 import { hostedMode } from "@/server/hosted/config"
@@ -18,6 +19,7 @@ function bounds(value: string, size: number) {
 
 async function serve(request: Request, { params }: { params: Promise<{ id: string }> }) {
   if (hostedMode() || !localRead(request)) return new Response("Forbidden", { status: 403 })
+  if (!isProviderEnabled(await readSourceProviderSettings(), "local")) return new Response("Not found", { status: 404 })
   const media = await openMediaFile((await params).id)
   if (!media) return new Response("Not found", { status: 404 })
   const { size, handle } = media

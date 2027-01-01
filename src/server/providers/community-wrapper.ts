@@ -9,8 +9,6 @@ const timeoutMs = 4_000
 const maxResponseBytes = 512_000
 
 type Manifest = Record<string, Record<string, string>>
-type Wrapper = 'consumet' | 'hianime'
-
 async function discoverReanimeTitle(animeId: number) {
   return discoverReanime(animeId, async () => {
     const catalog = await import('../catalog.ts')
@@ -21,17 +19,17 @@ async function discoverReanimeTitle(animeId: number) {
   })
 }
 
-function configuration(wrapper: Wrapper) {
-  const prefix = wrapper === 'consumet' ? 'AFTERLIGHT_CONSUMET' : 'AFTERLIGHT_HIANIME'
+function configuration() {
+  const prefix = 'AFTERLIGHT_CONSUMET'
   const rawOrigin = process.env[`${prefix}_ORIGIN`]?.trim()
   const rawHosts = process.env.AFTERLIGHT_STREAM_HOSTS?.trim()
   const rawManifest = process.env[`${prefix}_EPISODES`]?.trim()
   const catalog = process.env.AFTERLIGHT_CONSUMET_CATALOG?.trim()
-  const reanime = wrapper === 'consumet' && catalog === 'reanime' && process.env.AFTERLIGHT_CONSUMET_REANIME_EMBEDS === '1'
-  const secret = wrapper === 'consumet' ? process.env.CONSUMET_API_SECRET : undefined
+  const reanime = catalog === 'reanime' && process.env.AFTERLIGHT_CONSUMET_REANIME_EMBEDS === '1'
+  const secret = process.env.CONSUMET_API_SECRET
   if (secret !== undefined && (secret.length !== 64 || !/^[a-f0-9]+$/.test(secret))) return undefined
   if (!rawOrigin || !rawHosts || (!reanime && !rawManifest)) return undefined
-  if (wrapper === 'consumet' && (!catalog || !/^[a-z][a-z0-9-]*$/.test(catalog))) return undefined
+  if (!catalog || !/^[a-z][a-z0-9-]*$/.test(catalog)) return undefined
 
   try {
     const origin = new URL(rawOrigin)
@@ -78,15 +76,10 @@ function approvedMediaUrl(value: unknown, allowedHosts: Set<string>): string | u
   } catch { return undefined }
 }
 
-function normalizeSources(payload: unknown, wrapper: Wrapper, label: string, animeId: number, episode: number, allowedHosts: Set<string>): Source[] {
+function normalizeSources(payload: unknown, animeId: number, episode: number, allowedHosts: Set<string>): Source[] {
   if (!payload || typeof payload !== 'object') return []
-  const result = payload as { success?: boolean; sources?: unknown; data?: { headers?: object; sources?: unknown; anilistID?: number | null } }
-  if (wrapper === 'hianime' && (
-    !result.success || !result.data ||
-    (result.data.anilistID != null && result.data.anilistID !== animeId) ||
-    (result.data.headers && Object.keys(result.data.headers).length)
-  )) return []
-  const rows = wrapper === 'consumet' ? result.sources : result.data?.sources
+  const result = payload as { sources?: unknown }
+  const rows = result.sources
   if (!Array.isArray(rows)) return []
   return rows.slice(0, 30).flatMap((row, index): Source[] => {
     if (!row || typeof row !== 'object') return []
@@ -95,9 +88,9 @@ function normalizeSources(payload: unknown, wrapper: Wrapper, label: string, ani
     const type = mediaType(item.url, item.isM3U8)
     if (!url || !type) return []
     return [{
-      id: `${wrapper}-${animeId}-${episode}-${index}`,
-      provider: wrapper,
-      label: `${label}${typeof item.quality === 'string' ? ` - ${item.quality.slice(0, 40)}` : ''}`,
+      id: `consumet-${animeId}-${episode}-${index}`,
+      provider: 'consumet',
+      label: `Consumet${typeof item.quality === 'string' ? ` - ${item.quality.slice(0, 40)}` : ''}`,
       url,
       type,
     }]
@@ -129,8 +122,8 @@ function reanimeEmbeds(payload: unknown, animeId: number, episode: number): Sour
   return [...sources.values()]
 }
 
-async function episodeSources(wrapper: Wrapper, label: string, animeId: number, episode: number): Promise<Source[]> {
-  const config = configuration(wrapper)
+async function episodeSources(animeId: number, episode: number): Promise<Source[]> {
+  const config = configuration()
   if (!config) return []
   let episodeId = config.manifest[String(animeId)]?.[String(episode)]
   if (config.reanime) {
@@ -141,12 +134,9 @@ async function episodeSources(wrapper: Wrapper, label: string, animeId: number, 
   }
   if (!episodeId) return []
 
-  const endpoint = wrapper === 'consumet'
-    ? new URL(config.reanime
-      ? `/anime/reanime/servers/${episodeId}`
-      : `/anime/${config.catalog}/watch/${encodeURIComponent(episodeId)}`, config.origin)
-    : new URL('/api/v2/hianime/episode/sources', config.origin)
-  if (wrapper === 'hianime') endpoint.searchParams.set('animeEpisodeId', episodeId)
+  const endpoint = new URL(config.reanime
+    ? `/anime/reanime/servers/${episodeId}`
+    : `/anime/${config.catalog}/watch/${encodeURIComponent(episodeId)}`, config.origin)
   const response = await fetch(endpoint, {
     signal: AbortSignal.timeout(timeoutMs),
     headers: {
@@ -159,51 +149,37 @@ async function episodeSources(wrapper: Wrapper, label: string, animeId: number, 
   if (!response.ok) throw new Error('Community wrapper unavailable')
   const payload = await readBoundedJson(response, maxResponseBytes, 'Community wrapper response too large')
   if (config.reanime) return reanimeEmbeds(payload, animeId, episode)
-  return normalizeSources(payload, wrapper, label, animeId, episode, config.mediaHosts)
+  return normalizeSources(payload, animeId, episode, config.mediaHosts)
 }
 
-function wrapperProvider(wrapper: Wrapper, label: string): VideoProvider {
-  return {
-    id: wrapper,
-    label,
-    match(anime: Pick<Item, 'id'>) {
-      const config = configuration(wrapper)
-      return Boolean(config && (config.reanime ? canDiscoverReanime(anime.id) : config.manifest[String(anime.id)]))
-    },
-    async episodes(anime: Pick<Item, 'id'>) {
-      const config = configuration(wrapper)
-      if (!config) return []
-      if (config.reanime) {
-        if (!canDiscoverReanime(anime.id)) return []
-        const discovered = await discoverReanimeTitle(anime.id)
-        return discovered?.episodes ?? []
-      }
-      const values = Object.keys(config.manifest[String(anime.id)] ?? {})
-      return values.map(Number).sort((a, b) => a - b)
-    },
-    resolve(anime: Pick<Item, 'id'>, episode: number) {
-      return episodeSources(wrapper, label, anime.id, episode)
-    },
-    healthy() { return Boolean(configuration(wrapper)) },
-  }
+export const consumetProvider: VideoProvider = {
+  id: 'consumet',
+  label: 'Consumet',
+  match(anime: Pick<Item, 'id'>) {
+    const config = configuration()
+    return Boolean(config && (config.reanime ? canDiscoverReanime(anime.id) : config.manifest[String(anime.id)]))
+  },
+  async episodes(anime: Pick<Item, 'id'>) {
+    const config = configuration()
+    if (!config) return []
+    if (config.reanime) {
+      if (!canDiscoverReanime(anime.id)) return []
+      const discovered = await discoverReanimeTitle(anime.id)
+      return discovered?.episodes ?? []
+    }
+    const values = Object.keys(config.manifest[String(anime.id)] ?? {})
+    return values.map(Number).sort((a, b) => a - b)
+  },
+  resolve(anime: Pick<Item, 'id'>, episode: number) {
+    return episodeSources(anime.id, episode)
+  },
+  healthy() { return Boolean(configuration()) },
 }
 
 /** Cached and explicitly configured community episodes only; never starts ReAnime discovery. */
-export function cachedCommunityEpisodes(animeId: number): number[] {
-  const values = new Set<number>()
-  const consumet = configuration('consumet')
-  for (const wrapper of ['consumet', 'hianime'] as const) {
-    const config = wrapper === 'consumet' ? consumet : configuration('hianime')
-    if (config?.reanime) {
-      for (const episode of cachedReanimeEpisodes(animeId)) values.add(episode)
-    } else if (config) {
-      for (const episode of Object.keys(config.manifest[String(animeId)] ?? {})) values.add(Number(episode))
-    }
-  }
-  return [...values].sort((a, b) => a - b)
+export function cachedConsumetEpisodes(animeId: number): number[] {
+  const config = configuration()
+  if (!config) return []
+  if (config.reanime) return cachedReanimeEpisodes(animeId)
+  return Object.keys(config.manifest[String(animeId)] ?? {}).map(Number).sort((a, b) => a - b)
 }
-
-export const communityWrapperProviders = [
-  wrapperProvider('consumet', 'Consumet'),
-  wrapperProvider('hianime', 'HiAnime wrapper'),
-]

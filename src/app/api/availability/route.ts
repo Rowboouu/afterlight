@@ -7,6 +7,7 @@ import { readAnikotoCache } from "@/server/library/db"
 import { getHostedIdentity } from "@/server/hosted/auth"
 import { hostedMode } from "@/server/hosted/config"
 import { getHostedAvailability, getHostedCachedMalIds, getHostedSummaryPublishedAt } from "@/server/hosted/anikoto"
+import { isProviderEnabled, readSourceProviderSettings } from "@/server/providers"
 
 export const runtime = "nodejs"
 
@@ -44,6 +45,10 @@ export async function GET(request: NextRequest) {
   }
 
   const headers = { "Cache-Control": "no-store" }
+  if (!isProviderEnabled(await readSourceProviderSettings(), "remote")) {
+    const counts = Object.fromEntries([...entries.keys()].map(id => [id, { sub: null, dub: null }]))
+    return NextResponse.json({ counts, expiresAt: Date.now() + BADGE_CACHE_MS }, { headers })
+  }
   if (hosted) {
     try {
       const [cachedIds, publishedAt] = await Promise.all([

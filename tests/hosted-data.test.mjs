@@ -50,6 +50,8 @@ before(async () => {
   await db.exec(await readFile(new URL("../supabase/migrations/202612120003_validate_account_data.sql", import.meta.url), "utf8"))
   await db.exec(await readFile(new URL("../supabase/migrations/202612130001_account_invitations.sql", import.meta.url), "utf8"))
   await db.exec(await readFile(new URL("../supabase/migrations/202612140001_anikoto_background_slots.sql", import.meta.url), "utf8"))
+  await db.exec(await readFile(new URL("../supabase/migrations/202701010001_playback_provider_settings.sql", import.meta.url), "utf8"))
+  await db.exec(await readFile(new URL("../supabase/migrations/202701010002_playback_provider_overrides.sql", import.meta.url), "utf8"))
   await db.exec("insert into public.account_usernames values ('00000000-0000-0000-0000-000000000007', 'already_set'), ('00000000-0000-0000-0000-000000000009', 'reserved_1')")
 })
 
@@ -64,6 +66,47 @@ async function asUser(id, exercise) {
     await db.exec("reset role")
   }
 }
+
+test("hosted playback provider settings are service only and the RPC guards the final eligible provider", async () => {
+  await asUser(alice, async () => {
+    await assert.rejects(db.query("select * from playback_provider_settings"), { code: "42501" })
+    await assert.rejects(db.query("insert into playback_provider_settings values (1, true)"), { code: "42501" })
+    await assert.rejects(db.query("select public.set_playback_provider_enabled('remote', false, array['remote','official'])"), { code: "42501" })
+  })
+  assert.equal((await db.query("select has_function_privilege('service_role', 'public.set_playback_provider_enabled(text,boolean,text[])', 'execute') as service_call, has_function_privilege('authenticated', 'public.set_playback_provider_enabled(text,boolean,text[])', 'execute') as user_call")).rows[0].service_call, true)
+  assert.equal((await db.query("select has_function_privilege('authenticated', 'public.set_playback_provider_enabled(text,boolean,text[])', 'execute') as allowed")).rows[0].allowed, false)
+  await db.exec("set role service_role")
+  try {
+    assert.deepEqual((await db.query("select * from playback_provider_settings")).rows, [])
+    await assert.rejects(db.query("insert into playback_provider_settings values (1, true)"), { code: "42501" })
+    const eligible = ["remote", "official", "consumet", "anivexa"]
+    const disable = async id => db.query("select public.set_playback_provider_enabled($1, false, $2::text[]) as result", [id, eligible])
+    const first = await disable("remote")
+    assert.deepEqual(first.rows[0].result, { anivexa_enabled: false, disabled_providers: ["remote"] })
+    const second = await disable("official")
+    assert.deepEqual(second.rows[0].result, { anivexa_enabled: false, disabled_providers: ["remote", "official"] })
+    const lastTwoDisabled = await db.query("select public.set_playback_provider_enabled('consumet', false, array['remote','official','consumet','anivexa']) as result")
+    assert.equal(lastTwoDisabled.rows[0].result, null)
+    const current = (await db.query("select anivexa_enabled, disabled_providers from playback_provider_settings where id = 1")).rows[0]
+    assert.deepEqual(current, { anivexa_enabled: false, disabled_providers: ["remote", "official"] })
+    assert.deepEqual((await db.query("select public.set_playback_provider_enabled('anivexa', true, $1::text[]) as result", [eligible])).rows[0].result,
+      { anivexa_enabled: true, disabled_providers: ["remote", "official"] })
+    assert.deepEqual((await db.query("select public.set_playback_provider_enabled('official', true, $1::text[]) as result", [eligible])).rows[0].result,
+      { anivexa_enabled: true, disabled_providers: ["remote"] })
+    await assert.rejects(db.query("select public.set_playback_provider_enabled('unknown', true, $1::text[])", [eligible]), { code: "22023" })
+    await db.query("select public.set_playback_provider_enabled('remote', true, $1::text[])", [eligible])
+    const racers = eligible
+    const results = await Promise.all(racers.map(async id => ({ id, result: (await disable(id)).rows[0].result })))
+    const accepted = results.filter(result => result.result !== null)
+    const rejected = results.filter(result => result.result === null)
+    assert.equal(accepted.length, racers.length - 1)
+    assert.equal(rejected.length, 1)
+    const racedState = (await db.query("select anivexa_enabled, disabled_providers from playback_provider_settings where id = 1")).rows[0]
+    assert.equal(racers.filter(id => id === "anivexa" ? racedState.anivexa_enabled : !racedState.disabled_providers.includes(id)).length, 1)
+  } finally {
+    await db.exec("reset role")
+  }
+})
 
 test("usernames are unique and scoped to the current account, with private email lookups", async () => {
   await asUser(alice, async () => {

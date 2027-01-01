@@ -21,9 +21,8 @@ registerHooks({
   },
 })
 
-import { cachedCommunityEpisodes, communityWrapperProviders } from '../src/server/providers/community-wrapper.ts'
+import { cachedConsumetEpisodes, consumetProvider as consumet } from '../src/server/providers/community-wrapper.ts'
 
-const [consumet] = communityWrapperProviders
 const anime = { id: 101 }
 const fixtureSecret = 'a'.repeat(64)
 
@@ -52,7 +51,7 @@ function configure(t, overrides = {}) {
 test('ReAnime mode ignores manually configured episode mappings', async t => {
   configure(t)
   assert.equal(consumet.match(anime), true)
-  assert.deepEqual(cachedCommunityEpisodes(anime.id), [])
+  assert.deepEqual(cachedConsumetEpisodes(anime.id), [])
 })
 
 test('ReAnime discovers its own slug and verifies episodes before resolving embeds', async t => {
@@ -82,7 +81,7 @@ test('ReAnime discovers its own slug and verifies episodes before resolving embe
   })
 
   assert.deepEqual(await consumet.episodes(anime), [1, 3])
-  assert.deepEqual(cachedCommunityEpisodes(anime.id), [1, 3])
+  assert.deepEqual(cachedConsumetEpisodes(anime.id), [1, 3])
   assert.deepEqual(await consumet.resolve(anime, 2), [])
   assert.equal(requests.some(({ url }) => url.pathname.endsWith('/episode/2')), false)
   const sources = await consumet.resolve(anime, 3)
@@ -121,23 +120,12 @@ test('the standard Consumet watch route remains available without the ReAnime em
   assert.equal(source.url, 'https://media.example/test.m3u8')
 })
 
-test('a malformed Consumet secret disables its requests and is never sent to HiAnime', async t => {
+test('a malformed Consumet secret prevents upstream requests', async t => {
   configure(t, {
     CONSUMET_API_SECRET: fixtureSecret + '\n',
-    AFTERLIGHT_HIANIME_ORIGIN: 'https://hianime.example',
-    AFTERLIGHT_HIANIME_EPISODES: '{"101":{"1":"test-episode"}}',
-    AFTERLIGHT_STREAM_HOSTS: 'flixcloud.cc,media.example',
   })
-  const upstream = t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url.origin, 'https://hianime.example')
-    assert.equal(options.headers.Authorization, undefined)
-    return Response.json({ success: true, data: { sources: [{ url: 'https://media.example/test.m3u8' }] } })
-  })
+  const upstream = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected provider request') })
   assert.equal(consumet.healthy(), false)
   assert.deepEqual(await consumet.resolve(anime, 1), [])
   assert.equal(upstream.mock.callCount(), 0)
-  const [, hianime] = communityWrapperProviders
-  const [source] = await hianime.resolve(anime, 1)
-  assert.equal(source.type, 'hls')
-  assert.equal(upstream.mock.callCount(), 1)
 })

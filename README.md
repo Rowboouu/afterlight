@@ -105,8 +105,6 @@ Open **Profile** from the header to set your username, choose a bundled avatar, 
 
 ## Add something to watch
 
-- **Open film.** Use the **Open film** link in the footer to try *Big Buck Bunny*. The film, poster, and still are © 2008 Blender Foundation / www.bigbuckbunny.org. [Project and CC BY 3.0 license](https://peach.blender.org/about/), [poster](https://commons.wikimedia.org/wiki/File:Big_buck_bunny_poster_big.jpg), [still](https://commons.wikimedia.org/wiki/File:BBB-Bunny.png).
-- **Public-domain anime.** Browse *Namakura Gatana* and *Taro's Train* from the catalog. Afterlight checks the two film files and their public-domain status through the Commons [Imageinfo API](https://www.mediawiki.org/wiki/API:Imageinfo). See the [Namakura Gatana film file](https://commons.wikimedia.org/wiki/File:Kouichi_Jun%27ichi_-_Namakura_Gatana_(1917)_-_4-minute_restored_version.webm) and [Taro's Train film file](https://commons.wikimedia.org/wiki/File:Tar%C3%B4-san_no_kisha_(1929).webm). Commons availability and file formats can vary.
 - **Local files.** In **Settings → Local library**, enter an absolute folder path such as `D:\Anime`. Index a single-title directory using its AniList ID, or label folders in a mixed directory using `[anilist-101922]` and episodes using `E01`, `S01E01`, or `Episode 01`. Keep each AniList season in its own tagged folder. Open the anime details page to see its playable episodes.
 - **Authorized streams.** In local mode, go to **Settings → Streaming sources** to add a source with its anime ID, episode number, and display name. Use a direct HLS, MP4, or WebM URL, or a YouTube video URL. Optional fields store language, subtitles, quality, and intro or outro ranges. For cross-origin HLS, the source must allow browser requests for the playlist, segments, and encryption keys. Use URLs that are authorized for your use and need no private headers or credentials.
 - **Official publisher links.** Where available, title and episode pages include a **Watch on publisher sites** panel with links to official publisher pages. These links open on the publisher's site.
@@ -115,13 +113,15 @@ Open **Profile** from the header to set your username, choose a bundled avatar, 
 
 The catalog can describe a series even when there is no playable episode in your collection. Change playback preferences in **Settings**. Use **My library** to manage saved titles, favorites, and history.
 
+Saved library entries for previously bundled films can still display their original artwork. The *Big Buck Bunny* poster and still are © 2008 Blender Foundation / www.bigbuckbunny.org. [Project and CC BY 3.0 license](https://peach.blender.org/about/), [poster](https://commons.wikimedia.org/wiki/File:Big_buck_bunny_poster_big.jpg), [still](https://commons.wikimedia.org/wiki/File:BBB-Bunny.png).
+
 ## Architecture
 
 | Location | Responsibility |
 | --- | --- |
 | `src/app` | App Router pages and endpoints for catalog, library, media, accounts, and scheduled sync |
 | `src/components` | Catalog, library, settings, navigation, and playback UI |
-| `src/server/catalog.ts` | AniList and Jikan adapters and the open film metadata |
+| `src/server/catalog.ts` | AniList and Jikan catalog adapters |
 | `src/server/catalog-request.ts` | Upstream throttling, timeouts, retry, and in-memory cache |
 | `src/server/library`, `drizzle` | Drizzle schema, SQLite persistence, and migrations |
 | `src/server/hosted`, `supabase/migrations` | Hosted authentication, Postgres persistence, and migrations |
@@ -146,28 +146,28 @@ The details and watch pages build their initial episode lists from saved counts 
 
 Implement `VideoProvider` from `src/server/providers/types.ts` and register it in `src/server/providers/index.ts`. Providers identify matching anime, enumerate available episodes, resolve ordered sources, and report health. Return `Source` records from `src/lib/contracts.ts` with a stable ID, provider ID, label, URL, and media type. Quality, audio language, subtitles, and optional time segments use the same contract for every provider. Ranges are seconds from the start of the episode. Use an opaque same-origin URL for local media or an authorized browser-playable URL for remote media. Contain secrets in server-side configuration.
 
-The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local index runs in a worker and replaces its rows in one transaction. Local media ranges come from an opened file handle checked against the configured root. The Commons provider resolves public-domain Japanese animation files through Wikimedia Commons. The watch page streams available sources ahead of slower providers and loads episode availability separately. Set `AFTERLIGHT_PROVIDER_TIMINGS=1` to include timings for successful and empty provider lookups in server logs. Failed provider lookups are logged by default.
+The built-in remote provider passes authorized URLs directly to the browser. The server never uses those URLs for HTTP requests. The local index runs in a worker and replaces its rows in one transaction. Local media ranges come from an opened file handle checked against the configured root. The watch page streams available sources ahead of slower providers and loads episode availability separately. Set `AFTERLIGHT_PROVIDER_TIMINGS=1` to include timings for successful and empty provider lookups in server logs. Failed provider lookups are logged by default.
 
 #### Community wrappers
 
-Anivexa can supply extra episode sources for AniList titles alongside AniKoto. Set `AFTERLIGHT_ANIVEXA_ORIGIN` to your Anivexa HTTPS origin, such as `https://anivexa-clone.onrender.com`. In local mode you can also use a local Anivexa server at `http://127.0.0.1:4000`. Set `AFTERLIGHT_ANIVEXA_MEDIA_HOSTS` to the comma-separated exact hostnames of the authorized media it serves. `AFTERLIGHT_ANIVEXA_PROVIDERS` defaults to `reanime` and also accepts `animegg`.
+Anivexa is off by default. Set `AFTERLIGHT_ANIVEXA_ORIGIN` to your Anivexa HTTPS origin, such as `https://anivexa-clone.onrender.com`. In local mode you can also use a local Anivexa server at `http://127.0.0.1:4000`. Set `AFTERLIGHT_ANIVEXA_MEDIA_HOSTS` to the comma-separated exact hostnames of the authorized media it serves. `AFTERLIGHT_ANIVEXA_PROVIDERS` defaults to `reanime` and also accepts `animegg`.
+
+Use the provider switches under **Settings → Streaming sources** to include or exclude each provider from playback lookups. Providers default to on except Anivexa, and at least one configured provider must stay on. In hosted mode, only admins can change these settings, and they apply to everyone. Apply the hosted database migrations before using the switches.
 
 Afterlight uses direct HLS, MP4, and WebM sources the browser can open without special request headers. To enable ReAnime’s FlixCloud player for streams that need it, add `flixcloud.cc` to `AFTERLIGHT_ANIVEXA_MEDIA_HOSTS`. The embedded player can record a watch-history entry when launched from Afterlight. It does not provide a resume position.
 
 On the watch page, Afterlight loads AniKoto and the other initial sources first. Anivexa then gets a separate request with a 50-second timeout. Its sources appear in the picker as they arrive, and playback continues on the selected source.
 
-Afterlight supports optional, server-configured Consumet-compatible and HiAnime v2-compatible services for authorized media. For standard Consumet and HiAnime v2 setups, supply the wrapper’s HTTPS origin and a JSON manifest that maps Afterlight anime IDs and episode numbers to wrapper episode IDs. For standard Consumet, also set the catalog used in `/anime/<catalog>/watch/<episode-id>`. HiAnime uses the wrapper’s default server and audio category.
+Afterlight supports an optional, server-configured Consumet-compatible service for authorized media. For standard Consumet, supply the wrapper’s HTTPS origin and a JSON manifest that maps Afterlight anime IDs and episode numbers to wrapper episode IDs. Also set the catalog used in `/anime/<catalog>/watch/<episode-id>`.
 
-Direct HTTPS HLS, MP4, and WebM URLs must use an exact hostname in the comma-separated `AFTERLIGHT_STREAM_HOSTS` list. The media host must allow playback from Afterlight’s origin. HiAnime responses with required request headers are skipped. See the [HiAnime streaming response](https://github.com/VoidX3D/hianime-api#readme).
+Direct HTTPS HLS, MP4, and WebM URLs must use an exact hostname in the comma-separated `AFTERLIGHT_STREAM_HOSTS` list. The media host must allow playback from Afterlight’s origin.
 
-Example local configuration for both adapters.
+Example local configuration for standard Consumet.
 
 ```dotenv
 AFTERLIGHT_CONSUMET_ORIGIN=https://wrapper.example
 AFTERLIGHT_CONSUMET_CATALOG=your-catalog
 AFTERLIGHT_CONSUMET_EPISODES={"123":{"1":"your-known-episode-id"}}
-AFTERLIGHT_HIANIME_ORIGIN=https://hianime-wrapper.example
-AFTERLIGHT_HIANIME_EPISODES={"123":{"1":"provider-title?ep=456"}}
 AFTERLIGHT_STREAM_HOSTS=media.example
 ```
 

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { addConfiguredSource, configuredSources, defaultSettings, deleteHistory, getHistory, getLibrary, getLibraryFlags, getLibraryPage, getProgress, getRecentHistory, getSettings, putLibrary, putProgress, putSettings, recordEpisodeStart, removeConfiguredSource, validateProgressRevision } from "@/server/library/store"
-import { discoverEpisodeAvailability, discoverEpisodes, providerHealth, resolveSources } from "@/server/providers"
+import { discoverEpisodeAvailability, discoverEpisodes, isProviderEnabled, providerHealth, readSourceProviderSettings, resolveSources } from "@/server/providers"
 import { streamWatchSources } from "@/server/providers/watch-response"
 import { anivexaProvider, resolveAnivexa } from "@/server/providers/anivexa"
 import { indexDirectory } from "@/server/providers/local"
@@ -87,7 +87,7 @@ export async function GET(request: NextRequest, { params }: Context) {
     }
     if (key === "settings") return json(await store.getSettings())
     if (key === "theme") return hosted ? json({ theme: await store.getTheme() }) : notFound()
-    if (key === "providers") return json({ providers: providerHealth(), sources: hosted ? [] : configuredSources() })
+    if (key === "providers") return json({ providers: await providerHealth(), sources: hosted ? [] : configuredSources() })
     if (key === "watch") {
       const id = animeKey(query.get("animeId"))
       const episode = positive(query.get("episode"))
@@ -104,7 +104,7 @@ export async function GET(request: NextRequest, { params }: Context) {
           read("preferences", store.getSettings, hosted ? { ...defaultSettings, provider: "remote" } : defaultSettings),
           read("progress", () => store.getProgress(id, episode), null),
         ])
-        return streamWatchSources(id, episode, context, anivexaProvider.match({ id }), request.signal)
+        return streamWatchSources(id, episode, context, readSourceProviderSettings(), request.signal)
       }
       if (query.has("stream") && query.get("stream") !== "0") return invalid("stream must be 0 or 1.")
       const includeEpisodes = query.get("includeEpisodes") !== "0"
@@ -112,20 +112,22 @@ export async function GET(request: NextRequest, { params }: Context) {
       const deferValue = query.get("deferAnivexa")
       if (query.has("deferAnivexa") && !["0", "1"].includes(deferValue ?? "")) return invalid("deferAnivexa must be 0 or 1.")
       const deferAnivexa = deferValue === "1"
-      const anivexaPending = deferAnivexa && anivexaProvider.match({ id })
+      const providerSettings = readSourceProviderSettings()
       const settings = store.getSettings()
-      const [[sourcesResult, episodesResult], preferences, progress] = await Promise.all([
+      const [[sourcesResult, episodesResult], preferences, progress, configuration] = await Promise.all([
         Promise.allSettled([
-          Promise.resolve(settings).then(prefs => resolveSources({ id }, episode, prefs.provider, { deferAnivexa })),
-          includeEpisodes ? discoverEpisodes(id, { deferAnivexa }) : Promise.resolve([] as number[]),
+          Promise.resolve(settings).then(prefs => resolveSources({ id }, episode, prefs.provider, { deferAnivexa, providerSettings })),
+          includeEpisodes ? discoverEpisodes(id, { deferAnivexa, providerSettings }) : Promise.resolve([] as number[]),
         ]),
         settings,
         store.getProgress(id, episode),
+        providerSettings,
       ])
       // Availability discovery is supplementary; a provider outage should not
       // prevent an already configured source from playing.
       const sources = sourcesResult.status === "fulfilled" ? sourcesResult.value : []
       const episodes = episodesResult.status === "fulfilled" ? episodesResult.value : []
+      const anivexaPending = deferAnivexa && isProviderEnabled(configuration, anivexaProvider.id) && anivexaProvider.match({ id })
       return json({ sources, ...(includeEpisodes ? { episodes } : {}), ...(deferAnivexa ? { anivexaPending } : {}), settings: preferences, progress })
     }
     if (key === "episodes" || key === "sources" || key === "progress") {
@@ -140,6 +142,7 @@ export async function GET(request: NextRequest, { params }: Context) {
       if (!episode || episode > 10_000) return invalid("A valid episode number is required.")
       if (key === "progress") return json({ progress: await store.getProgress(id, episode) })
       if (query.get("provider") === "anivexa") {
+        if (!anivexaProvider.match({ id }) || !isProviderEnabled(await readSourceProviderSettings(), anivexaProvider.id)) return json({ sources: [], episodes: [] })
         const [sources, episodes] = await Promise.all([
           resolveAnivexa(id, episode, { deferred: true, signal: request.signal }),
           anivexaProvider.episodes({ id }),

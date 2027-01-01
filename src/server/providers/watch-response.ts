@@ -1,5 +1,6 @@
 import type { Progress, Settings } from "@/lib/contracts"
-import { startSourceLookup } from "./index"
+import { anivexaProvider } from "./anivexa"
+import { isProviderEnabled, startSourceLookup } from "./index"
 
 const initialSourceBudgetMs = 450
 
@@ -7,11 +8,10 @@ export function streamWatchSources(
   animeId: number,
   episode: number,
   context: Promise<[Settings, Progress | null]>,
-  anivexaPending: boolean,
+  providerSettings: Promise<Record<string, boolean>>,
   signal: AbortSignal,
 ) {
   let publish: (() => void) | undefined
-  const lookup = startSourceLookup({ id: animeId }, episode, "", { deferAnivexa: true, onSettled: () => publish?.() })
   const encoder = new TextEncoder()
   let cancelled = false
   const stream = new ReadableStream<Uint8Array>({
@@ -26,6 +26,10 @@ export function streamWatchSources(
       signal.addEventListener("abort", abort, { once: true })
       if (signal.aborted) abort()
       try {
+        const configuration = await providerSettings
+        if (cancelled) return
+        const hasDeferredAnivexa = isProviderEnabled(configuration, anivexaProvider.id) && anivexaProvider.match({ id: animeId })
+        const lookup = startSourceLookup({ id: animeId }, episode, "", configuration, { deferAnivexa: true, onSettled: () => publish?.() })
         const [[settings, progress]] = await Promise.all([
           context,
           Promise.race([
@@ -39,18 +43,16 @@ export function streamWatchSources(
         if (cancelled) return
         const first = lookup.snapshot(settings.provider)
         const send = (value: unknown) => controller.enqueue(encoder.encode(JSON.stringify(value) + "\n"))
-        send({ type: "initial", ...first, settings, progress, anivexaPending, serverTime: Date.now() })
+        send({ type: "initial", ...first, settings, progress, anivexaPending: hasDeferredAnivexa, serverTime: Date.now() })
         if (first.status === "pending") {
-          let previousSources = JSON.stringify(first.sources)
-          let previousAnikotoPending = first.anikotoPending
+          let previousSnapshot = JSON.stringify(first)
           publish = () => {
             if (cancelled) return
             const state = lookup.snapshot(settings.provider)
             if (state.status !== "pending") return
-            const sources = JSON.stringify(state.sources)
-            if (sources === previousSources && state.anikotoPending === previousAnikotoPending) return
-            previousSources = sources
-            previousAnikotoPending = state.anikotoPending
+            const snapshot = JSON.stringify(state)
+            if (snapshot === previousSnapshot) return
+            previousSnapshot = snapshot
             send({ type: "sources", ...state })
           }
           await lookup.settled

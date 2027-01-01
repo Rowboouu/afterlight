@@ -3,11 +3,11 @@ import { getNewlyAiredEpisodes, type NewlyAiredEpisode, type NewlyAiredResult } 
 import { getHostedLatestVerifiedAnikotoCheck, getHostedSummaryPublishedAt } from "./hosted/anikoto"
 import { hostedMode } from "./hosted/config"
 import { lastAnikotoSummarySync, lastVerifiedAnikotoCheck } from "./library/anikoto-availability"
-import { filterAvailableAiredEpisodes } from "./providers"
+import { filterAvailableAiredEpisodes, isProviderEnabled, readSourceProviderSettings } from "./providers"
 import { refreshRecentlyAiredAnikoto } from "./providers/anikoto"
 
-async function selectEligibleAirings(result: Extract<NewlyAiredResult, { status: "available" }>) {
-  const eligible = await filterAvailableAiredEpisodes(result.items)
+async function selectEligibleAirings(result: Extract<NewlyAiredResult, { status: "available" }>, providerSettings?: ReturnType<typeof readSourceProviderSettings>) {
+  const eligible = await filterAvailableAiredEpisodes(result.items, providerSettings)
   const seen = new Set<number>()
   const items: NewlyAiredEpisode[] = []
   for (const item of eligible) {
@@ -33,12 +33,14 @@ async function latestAnikotoData(items: readonly NewlyAiredEpisode[]) {
 export async function getHomeNewlyAiredEpisodes(refresh = false): Promise<HomeNewlyAiredResult> {
   const result = await getNewlyAiredEpisodes(1)
   if (result.status === "unavailable") return result
+  const providerSettings = readSourceProviderSettings()
+  const includeAnikoto = isProviderEnabled(await providerSettings, "remote")
   let availabilityRefreshed: boolean | undefined
-  if (refresh) {
+  if (refresh && includeAnikoto) {
     availabilityRefreshed = await refreshRecentlyAiredAnikoto(result.items).catch(() => false)
   }
-  const availabilityCheckedAt = await latestAnikotoData(result.items).catch(() => null)
-  const items = await selectEligibleAirings(result)
+  const availabilityCheckedAt = includeAnikoto ? await latestAnikotoData(result.items).catch(() => null) : null
+  const items = await selectEligibleAirings(result, providerSettings)
   return {
     status: "available",
     items: items.slice(0, 12),
@@ -50,9 +52,11 @@ export async function getHomeNewlyAiredEpisodes(refresh = false): Promise<HomeNe
 export async function getHomeNewlyAiredUpdate(since: number): Promise<HomeNewlyAiredResult | null> {
   const result = await getNewlyAiredEpisodes(1)
   if (result.status === "unavailable") return result
+  const providerSettings = readSourceProviderSettings()
+  if (!isProviderEnabled(await providerSettings, "remote")) return null
   const availabilityCheckedAt = await latestAnikotoData(result.items)
   if (availabilityCheckedAt === null || availabilityCheckedAt <= since) return null
-  const items = await selectEligibleAirings(result)
+  const items = await selectEligibleAirings(result, providerSettings)
   return { status: "available", items: items.slice(0, 12), availabilityCheckedAt }
 }
 

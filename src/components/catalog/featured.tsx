@@ -3,7 +3,7 @@
 import Image from "next/image"
 import Link from "next/link"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ChevronLeft, ChevronRight, Play, Star } from "lucide-react"
+import { ChevronLeft, ChevronRight, Star } from "lucide-react"
 import type { Item } from "@/lib/contracts"
 import { AvailabilityLabel } from "./episode-availability"
 import { LibraryQuickActions } from "./library-quick-actions"
@@ -159,7 +159,7 @@ export function Featured({ items }: { items: Item[] }) {
       <div className="catalog-hero__shade" />
       <div className={`catalog-hero__copy w-full ${multiple ? "md:pt-[clamp(28px,6vw,60px)]! md:pl-24!" : ""}`} role="group" aria-roledescription="slide" aria-label={`${activeIndex + 1} of ${items.length}: ${title}`} aria-live={hovered || focused || reducedMotion ? "polite" : "off"}>
         <div key={item.id} className="catalog-hero__slide">
-          <span className="catalog-eyebrow">{item.id === -1 ? "Open film" : "Featured anime"}</span>
+          <span className="catalog-eyebrow">Featured anime</span>
           <FeaturedTitle title={title} />
           <div className="catalog-meta">
             {item.score != null && <span><Star size={14} fill="currentColor" /> {scoreOf(item)}</span>}
@@ -168,9 +168,8 @@ export function Featured({ items }: { items: Item[] }) {
           </div>
           {item.description && <p>{item.description}</p>}
           <div className="catalog-actions">
-            {item.id === -1 && <Link className="catalog-button catalog-button--primary" href="/watch/-1/1"><Play size={17} fill="currentColor" /> Watch film</Link>}
-            <Link className={item.id === -1 ? "catalog-button" : "catalog-button catalog-button--primary"} href={`/anime/${item.id}`}>View details</Link>
-            {item.id !== -1 && <LibraryQuickActions anime={item} className="catalog-library-tools__quick" />}
+            <Link className="catalog-button catalog-button--primary" href={`/anime/${item.id}`}>View details</Link>
+            <LibraryQuickActions anime={item} className="catalog-library-tools__quick" />
           </div>
         </div>
         {multiple && <div className="catalog-featured" role="group" aria-label="Choose featured anime">

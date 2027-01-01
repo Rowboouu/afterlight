@@ -16,7 +16,7 @@ export const dynamic = 'force-dynamic'
 
 export default async function AnimePage({ params }: { params: Promise<{ id: string }> }) {
   const id = Number((await params).id)
-  if (!Number.isInteger(id)) notFound()
+  if (!Number.isSafeInteger(id) || id < 1) notFound()
   const anime = await getAnime(id)
   if (!anime) notFound()
   const hosted = hostedMode()

@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
-import type { ConfiguredSource, Settings, Source } from '@/lib/contracts';
+import type { ConfiguredSource, ProviderControl, Settings, Source } from '@/lib/contracts';
 import { applyTheme, defaultTheme, readTheme, subscribeTheme } from '@/lib/theme';
 import './settings.css';
 
 type ProviderInfo = { id: string; label: string; healthy: boolean };
 type ProviderData = { providers: ProviderInfo[]; sources: ConfiguredSource[] };
+type ProviderControls = { providers: ProviderControl[]; error?: string };
 type SettingsKey = keyof Settings;
 const defaults: Settings = { quality: 'auto', speed: 1, subtitle: 'off', autoplay: false, autoNext: true, provider: '', directory: '', autoSkip: false };
 const settingsKeys = Object.keys(defaults) as SettingsKey[];
@@ -24,7 +25,7 @@ function sourceSignature(source: ConfiguredSource) {
   ]);
 }
 
-export default function SettingsPanel({ hosted, invitationSection }: { hosted: boolean; invitationSection?: ReactNode }) {
+export default function SettingsPanel({ hosted, invitationSection, providerControl }: { hosted: boolean; invitationSection?: ReactNode; providerControl?: ProviderControls }) {
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => defaultTheme);
   const [prefs, setPrefs] = useState<Settings>(defaults);
   const [savedPrefs, setSavedPrefs] = useState<Settings | null>(null);
@@ -33,6 +34,9 @@ export default function SettingsPanel({ hosted, invitationSection }: { hosted: b
   const [source, setSource] = useState<ConfiguredSource>(freshSource());
   const [editingId, setEditingId] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
+  const [streamingProviders, setStreamingProviders] = useState<ProviderControl[]>(providerControl?.providers ?? []);
+  const [providerBusy, setProviderBusy] = useState(false);
+  const [providerNotice, setProviderNotice] = useState(providerControl?.error ?? '');
   const [notice, setNotice] = useState('');
   const [unmatched, setUnmatched] = useState<string[]>([]);
   const [indexResult, setIndexResult] = useState('');
@@ -79,6 +83,24 @@ export default function SettingsPanel({ hosted, invitationSection }: { hosted: b
   const sourceBaseline = (editingId ? sources.find(item => item.id === editingId) : undefined) ?? freshSource();
   const sourceChanged = sourceSignature(source) !== sourceSignature(sourceBaseline);
   const update = <K extends SettingsKey>(key: K, value: Settings[K]) => setPrefs((previous) => ({ ...previous, [key]: value }));
+  const saveProvider = async (id: string, enabled: boolean) => {
+    const target = streamingProviders.find(provider => provider.id === id);
+    if (providerBusy || providerControl?.error || !target || (!target.configured && enabled)) return;
+    if (!enabled && target.configured && streamingProviders.filter(provider => provider.configured && provider.enabled).length <= 1) {
+      setProviderNotice('At least one configured streaming provider must stay enabled.');
+      return;
+    }
+    setProviderBusy(true); setProviderNotice('Saving…');
+    try {
+      const response = await fetch('/api/admin/playback-providers', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, enabled }) });
+      const data = await response.json().catch(() => ({})) as { providers?: ProviderControl[]; error?: unknown };
+      if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : 'Could not save provider setting.');
+      if (!Array.isArray(data.providers)) throw new Error('Invalid provider setting response.');
+      setStreamingProviders(data.providers);
+      setProviderNotice('Saved.');
+    } catch (error) { setProviderNotice(error instanceof Error ? error.message : 'Could not save provider setting.'); }
+    finally { setProviderBusy(false); }
+  };
   const saveSettings = async () => {
     if (!prefsChanged || busy) return;
     setBusy(true); setNotice('Saving preferences…');
@@ -165,7 +187,22 @@ export default function SettingsPanel({ hosted, invitationSection }: { hosted: b
           ))}
         </div>
       </section>
-      <section className="settings-card" id="sources"><div className="settings-card-heading"><div><h2>Streaming sources</h2></div>{!hosted && <p>Add an authorized HLS, MP4, WebM, or official YouTube episode URL.</p>}</div><div className="provider-health">{providers.length ? providers.map((provider) => <div className="health-row" key={provider.id}><span className={provider.healthy ? 'health-dot healthy' : 'health-dot'} /><span>{provider.label}</span><small>{provider.healthy ? 'Available' : 'Needs attention'}</small></div>) : <p className="settings-help">No streaming providers are available.</p>}</div>
+      <section className="settings-card" id="sources"><div className="settings-card-heading"><div><h2>Streaming sources</h2></div>{!hosted && <p>Add an authorized HLS, MP4, WebM, or official YouTube episode URL.</p>}</div>
+        {providerControl && <div>
+          {streamingProviders.map(provider => {
+            const lastEnabled = provider.configured && provider.enabled && streamingProviders.filter(item => item.configured && item.enabled).length <= 1;
+            const note = !provider.configured
+              ? `Configure ${provider.label} before enabling it.`
+              : lastEnabled
+                ? 'At least one configured streaming provider must stay enabled.'
+                : hosted ? `Include ${provider.label} in episode source searches for everyone.` : `Include ${provider.label} in episode source searches.`;
+            return <Toggle key={provider.id} title={provider.label} note={note} value={provider.enabled}
+              disabled={providerBusy || Boolean(providerControl.error) || (!provider.configured && !provider.enabled) || lastEnabled}
+              onChange={value => void saveProvider(provider.id, value)} />;
+          })}
+          {providerNotice && <p className="operation-result" role="status">{providerNotice}</p>}
+        </div>}
+        {(!providerControl || providerControl.error) && <div className="provider-health">{providers.length ? providers.map((provider) => <div className="health-row" key={provider.id}><span className={provider.healthy ? 'health-dot healthy' : 'health-dot'} /><span>{provider.label}</span><small>{provider.healthy ? 'Available' : 'Needs attention'}</small></div>) : <p className="settings-help">No streaming providers are available.</p>}</div>}
         {!hosted && <>
         <div className="source-list">{sources.map((item) => <article className="source-item" key={item.id}><div><b>{item.label || `${item.type.toUpperCase()} source`}</b><small>Anime #{item.animeId} · Episode {item.episode} · {item.type.toUpperCase()}{item.quality ? ` · ${item.quality}` : ''}</small><small className="source-url">{item.url}</small></div><div className="source-actions"><button disabled={busy} onClick={() => { setSource(item); setEditingId(item.id); document.getElementById('source-form')?.scrollIntoView({ behavior: 'smooth' }); }}>Edit</button><button disabled={busy} onClick={() => void deleteSource(item.id)}>Remove</button></div></article>)}</div>
         <form id="source-form" className="source-form" onSubmit={persistSource}><h3>{editingId ? 'Edit source' : 'Add a source'}</h3><fieldset disabled={busy} className="m-0 min-w-0 border-0 p-0"><div className="settings-fields"><label>Anime ID<input type="number" min="1" required value={source.animeId} onChange={(e) => setSource({ ...source, animeId: Number(e.target.value) })} /></label><label>Episode<input type="number" min="1" required value={source.episode} onChange={(e) => setSource({ ...source, episode: Number(e.target.value) })} /></label><label>Format<select value={source.type} onChange={(e) => setSource({ ...source, type: e.target.value as Source['type'] })}><option value="hls">HLS playlist</option><option value="mp4">MP4</option><option value="webm">WebM</option><option value="youtube">YouTube video</option></select></label><label>Quality<input value={source.quality ?? ''} placeholder="Auto / 1080p" onChange={(e) => setSource({ ...source, quality: e.target.value })} /></label><label className="field-wide">Display name<input required value={source.label} placeholder="English · 1080p" onChange={(e) => setSource({ ...source, label: e.target.value })} /></label><label className="field-wide">Authorized media URL<input type="url" required value={source.url} placeholder="https://…" onChange={(e) => setSource({ ...source, url: e.target.value })} /><small className="settings-help">Use a stable public URL only. Do not include credentials, access tokens, or signed URLs.</small></label><label className="field-wide">Audio track label<input value={source.audio ?? ''} placeholder="Japanese" onChange={(e) => setSource({ ...source, audio: e.target.value })} /></label></div>
@@ -226,6 +263,6 @@ export default function SettingsPanel({ hosted, invitationSection }: { hosted: b
   </main>;
 }
 
-function Toggle({ title, note, value, onChange }: { title: string; note: string; value: boolean; onChange: (value: boolean) => void }) {
-  return <label className="toggle-row"><span><b>{title}</b><small>{note}</small></span><input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} /><i aria-hidden="true" /></label>;
+function Toggle({ title, note, value, onChange, disabled = false }: { title: string; note: string; value: boolean; onChange: (value: boolean) => void; disabled?: boolean }) {
+  return <label className="toggle-row"><span><b>{title}</b><small>{note}</small></span><input type="checkbox" aria-label={title} checked={value} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /><i aria-hidden="true" /></label>;
 }

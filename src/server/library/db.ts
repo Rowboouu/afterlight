@@ -8,7 +8,7 @@ let dbInstance: ReturnType<typeof drizzle> | undefined;
 
 export function initializeLocalDatabase(client: DatabaseSync, root: string) {
   client.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
-  for (const migration of ['0000_init', '0001_anikoto_cache', '0002_anikoto_availability']) {
+  for (const migration of ['0000_init', '0001_anikoto_cache', '0002_anikoto_availability', '0003_playback_provider_settings', '0004_playback_provider_overrides']) {
     client.exec(readFileSync(resolve(root, 'drizzle', `${migration}.sql`), 'utf8'));
   }
   const hasRevision = () => Boolean(client.prepare("SELECT 1 FROM pragma_table_info('progress') WHERE name = 'revision'").get());
