@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { ConfiguredSource, ProviderControl, Settings, Source } from '@/lib/contracts';
+import { defaultSourceSettingId, sourcePreferenceLabel } from '@/lib/source-preference';
+import { invalidateWatchPreload } from '@/lib/watch-episodes';
 import { applyTheme, defaultTheme, readTheme, subscribeTheme } from '@/lib/theme';
 import './settings.css';
 
@@ -29,6 +31,7 @@ export default function SettingsPanel({ hosted, invitationSection, providerContr
   const theme = useSyncExternalStore(subscribeTheme, readTheme, () => defaultTheme);
   const [prefs, setPrefs] = useState<Settings>(defaults);
   const [savedPrefs, setSavedPrefs] = useState<Settings | null>(null);
+  const [highlightDefaultSource, setHighlightDefaultSource] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [sources, setSources] = useState<ConfiguredSource[]>([]);
   const [source, setSource] = useState<ConfiguredSource>(freshSource());
@@ -61,6 +64,23 @@ export default function SettingsPanel({ hosted, invitationSection, providerContr
   }, [cancelHistoryHold]);
 
   useEffect(() => {
+    const scrollToDefaultSource = () => {
+      const isTarget = window.location.hash === `#${defaultSourceSettingId}`;
+      setHighlightDefaultSource(isTarget);
+      const field = isTarget ? document.getElementById(defaultSourceSettingId) : null;
+      if (!field) return;
+      const { top, height } = field.getBoundingClientRect();
+      window.scrollTo({ top: window.scrollY + top + (height - window.innerHeight) / 2, behavior: 'instant' });
+    };
+    const frame = window.requestAnimationFrame(scrollToDefaultSource);
+    window.addEventListener('hashchange', scrollToDefaultSource);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener('hashchange', scrollToDefaultSource);
+    };
+  }, []);
+
+  useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     void fetch('/api/store/settings', { signal }).then(async response => {
@@ -80,6 +100,9 @@ export default function SettingsPanel({ hosted, invitationSection, providerContr
   }, []);
 
   const prefsChanged = savedPrefs !== null && settingsKeys.some(key => prefs[key] !== savedPrefs[key]);
+  const defaultSourceOptions = providerControl && !providerControl.error
+    ? streamingProviders.filter(provider => provider.configured && provider.enabled)
+    : providers.filter(provider => provider.healthy);
   const sourceBaseline = (editingId ? sources.find(item => item.id === editingId) : undefined) ?? freshSource();
   const sourceChanged = sourceSignature(source) !== sourceSignature(sourceBaseline);
   const update = <K extends SettingsKey>(key: K, value: Settings[K]) => setPrefs((previous) => ({ ...previous, [key]: value }));
@@ -109,6 +132,7 @@ export default function SettingsPanel({ hosted, invitationSection, providerContr
       const response = await fetch('/api/store/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(submittedPrefs) });
       if (!response.ok) throw new Error();
       const saved = await response.json() as Settings;
+      if (saved.provider !== savedPrefs?.provider) invalidateWatchPreload();
       setSavedPrefs(saved);
       setPrefs(current => current === submittedPrefs ? saved : current);
       setNotice('Preferences saved.');
@@ -172,7 +196,16 @@ export default function SettingsPanel({ hosted, invitationSection, providerContr
   return <main className="settings-page"><header className="settings-header"><h1>Settings</h1></header>
     <div className="settings-layout"><nav className="settings-nav"><a href="#playback">Playback</a><a href="#appearance">Appearance</a><a href="#sources">Streaming sources</a>{!hosted && <a href="#library">Local library</a>}<a href="#data">Data</a>{invitationSection && <a href="#invitations">Invitations</a>}</nav>
     <div className="settings-content">
-      <section className="settings-card" id="playback"><div className="settings-card-heading"><div><h2>Playback</h2></div></div><fieldset disabled={!savedPrefs} className="settings-fields m-0 min-w-0 border-0 p-0"><label>Preferred quality<select value={prefs.quality} onChange={(e) => update('quality', e.target.value)}><option value="auto">Auto</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="480p">480p</option></select></label><label>Playback speed<select value={prefs.speed} onChange={(e) => update('speed', Number(e.target.value))}>{[0.75, 1, 1.25, 1.5, 2].map((n) => <option key={n} value={n}>{n}×</option>)}</select></label><label>Subtitle preference<select value={prefs.subtitle} onChange={(e) => update('subtitle', e.target.value)}><option value="off">Off</option><option value="en">English</option><option value="ja">Japanese</option><option value="es">Spanish</option></select></label><Toggle title="Autoplay episodes" note="Start playback when you open an episode." value={prefs.autoplay} onChange={(v) => update('autoplay', v)} /><Toggle title="Play next automatically" note="Move forward when an episode ends." value={prefs.autoNext} onChange={(v) => update('autoNext', v)} /><Toggle title="Skip intros and outros" note="Use timestamps included with a source." value={prefs.autoSkip} onChange={(v) => update('autoSkip', v)} /></fieldset></section>
+      <section className="settings-card" id="playback"><div className="settings-card-heading"><div><h2>Playback</h2></div></div><fieldset disabled={!savedPrefs} className="settings-fields m-0 min-w-0 border-0 p-0"><label>Preferred quality<select value={prefs.quality} onChange={(e) => update('quality', e.target.value)}><option value="auto">Auto</option><option value="1080p">1080p</option><option value="720p">720p</option><option value="480p">480p</option></select></label><label>Playback speed<select value={prefs.speed} onChange={(e) => update('speed', Number(e.target.value))}>{[0.75, 1, 1.25, 1.5, 2].map((n) => <option key={n} value={n}>{n}×</option>)}</select></label><label>Subtitle preference<select value={prefs.subtitle} onChange={(e) => update('subtitle', e.target.value)}><option value="off">Off</option><option value="en">English</option><option value="ja">Japanese</option><option value="es">Spanish</option></select></label>
+        <label className="field-wide" htmlFor={defaultSourceSettingId}>Default source for your account
+          <select id={defaultSourceSettingId} data-source-highlight={highlightDefaultSource || undefined} value={prefs.provider} onChange={event => update('provider', event.target.value)}>
+            <option value="">Automatic</option>
+            {prefs.provider && !defaultSourceOptions.some(provider => provider.id === prefs.provider) &&
+              <option value={prefs.provider}>{sourcePreferenceLabel(prefs.provider)} (unavailable)</option>}
+            {defaultSourceOptions.map(provider => <option key={provider.id} value={provider.id}>{sourcePreferenceLabel(provider.id)}</option>)}
+          </select>
+        </label>
+        <Toggle title="Autoplay episodes" note="Start playback when you open an episode." value={prefs.autoplay} onChange={(v) => update('autoplay', v)} /><Toggle title="Play next automatically" note="Move forward when an episode ends." value={prefs.autoNext} onChange={(v) => update('autoNext', v)} /><Toggle title="Skip intros and outros" note="Use timestamps included with a source." value={prefs.autoSkip} onChange={(v) => update('autoSkip', v)} /></fieldset></section>
       <section className="settings-card" id="appearance">
         <div className="settings-card-heading"><div><h2>Appearance</h2></div></div>
         <div className="theme-options">

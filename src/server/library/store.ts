@@ -7,6 +7,7 @@ import { configuredSources as sourceTable, libraryEntries, progress, settings } 
 import type { ConfiguredSource, Item, LibraryEntry, LibraryFlags, LibraryStatus, Progress, Settings } from "@/lib/contracts"
 import { youtubeVideoId } from "../../lib/youtube.ts"
 import { isAnimeId } from "../../lib/anime-id.ts"
+import { isSourcePreference } from "../../lib/source-preference.ts"
 
 export const defaultSettings: Settings = {
   quality: "auto", speed: 1, subtitle: "off", autoplay: false, autoNext: true,
@@ -190,13 +191,15 @@ export function getSettings(): Settings {
   if (!row) return { ...defaultSettings }
   const saved = { ...JSON.parse(row.valueJson) }
   delete saved.theme
-  return { ...defaultSettings, ...saved }
+  const provider = saved.provider ?? defaultSettings.provider
+  return { ...defaultSettings, ...saved, provider: isSourcePreference(provider) ? provider : "" }
 }
 
-export function validateSettings(input: Settings): Settings {
+export function validateSettings(input: Settings, hosted = false): Settings {
   const { quality, speed, subtitle, autoplay, autoNext, provider, directory, autoSkip } = input
+  if (!isSourcePreference(provider, hosted)) throw new Error("Choose a supported default source.")
   if (!shortText(quality, 30) || typeof speed !== "number" || !Number.isFinite(speed) || speed < .25 || speed > 4 ||
-    shortText(subtitle, 35) === undefined || shortText(provider, 50) === undefined ||
+    shortText(subtitle, 35) === undefined ||
     shortText(directory, 1500) === undefined || directory && !isAbsolute(directory) ||
     ![autoplay, autoNext, autoSkip].every(value => typeof value === "boolean")) {
     throw new Error("Invalid preferences. Use an absolute path for a local directory.")

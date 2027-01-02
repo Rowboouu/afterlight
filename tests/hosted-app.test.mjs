@@ -479,6 +479,60 @@ test("hosted settings omit the legacy account theme and preserve playback prefer
   assert.equal(settings.autoplay, true)
 })
 
+test("hosted default playback source is per account and controls source order", async () => {
+  const memberHadSettings = hostedSettings.has(userId)
+  const memberBefore = hostedSettings.get(userId)
+  const adminHadSettings = hostedSettings.has(otherUserId)
+  const adminBefore = hostedSettings.get(otherUserId)
+  const anivexaBefore = hostedAnivexaEnabled
+  const headers = authCookie => ({ Cookie: authCookie })
+  const read = async authCookie => {
+    const response = await fetch(base + "/api/store/settings", { headers: headers(authCookie) })
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  const save = (authCookie, current, provider) => fetch(base + "/api/store/settings", {
+    method: "PUT", headers: { Cookie: authCookie, Origin: base, "Content-Type": "application/json" },
+    body: JSON.stringify({ ...current, provider }),
+  })
+  try {
+    const memberInitial = await read(cookie)
+    const adminInitial = await read(makeCookie(otherToken))
+    const settingsPage = await fetch(base + "/settings", { headers: headers(cookie) })
+    assert.equal(settingsPage.status, 200)
+    const settingsHtml = await settingsPage.text()
+    assert.match(settingsHtml, /id="default-source"/)
+    assert.match(settingsHtml, /for="default-source"[^>]*>\s*Default source/i)
+
+    const consumetSaved = await save(cookie, memberInitial, "consumet")
+    assert.equal(consumetSaved.status, 200, await consumetSaved.clone().text())
+    assert.equal((await read(cookie)).provider, "consumet")
+    assert.equal((await read(makeCookie(otherToken))).provider, adminInitial.provider)
+    const consumetWatch = await fetch(base + "/api/store/watch?animeId=64340&episode=1", { headers: headers(cookie) })
+    assert.equal(consumetWatch.status, 200, await consumetWatch.clone().text())
+    const consumetSources = (await consumetWatch.json()).sources
+    assert.ok(consumetSources.some(source => source.provider === "consumet"))
+    assert.ok(consumetSources.some(source => source.provider === "remote"))
+    assert.ok(consumetSources.findIndex(source => source.provider === "consumet")
+      < consumetSources.findIndex(source => source.provider === "remote"), "preferred Consumet should rank ahead of AniKoto")
+
+    assert.equal((await setProvider("anivexa", true)).status, 200)
+    const anivexaSaved = await save(cookie, await read(cookie), "anivexa")
+    assert.equal(anivexaSaved.status, 200, await anivexaSaved.clone().text())
+    const anivexaWatch = await fetch(base + "/api/store/watch?animeId=64340&episode=1", { headers: headers(cookie) })
+    assert.equal(anivexaWatch.status, 200, await anivexaWatch.clone().text())
+    const anivexaSources = (await anivexaWatch.json()).sources
+    assert.ok(anivexaSources.some(source => source.provider === "anivexa"))
+    assert.equal(anivexaSources[0]?.provider, "anivexa", "available preferred Anivexa should rank first")
+  } finally {
+    hostedAnivexaEnabled = anivexaBefore
+    if (memberHadSettings) hostedSettings.set(userId, memberBefore)
+    else hostedSettings.delete(userId)
+    if (adminHadSettings) hostedSettings.set(otherUserId, adminBefore)
+    else hostedSettings.delete(otherUserId)
+  }
+})
+
 const setProvider = (id, enabled, authCookie = makeCookie(otherToken), origin = base) => fetch(base + "/api/admin/playback-providers", {
   method: "PUT", headers: { Cookie: authCookie, Origin: origin, "Content-Type": "application/json" },
   body: JSON.stringify({ id, enabled }),

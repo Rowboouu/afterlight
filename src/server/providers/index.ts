@@ -162,7 +162,8 @@ async function trackProvider<T>(provider: VideoProvider, operation: "episodes" |
 }
 
 function mergeSources(lists: Source[][], firstChoices: Source[]): Source[] {
-  const sources = new Map(firstChoices.map(source => [source.url, source]))
+  const sources = new Map<string, Source>()
+  for (const source of firstChoices) if (!sources.has(source.url)) sources.set(source.url, source)
   for (let rank = 0; sources.size < maxSources && lists.some(list => rank < list.length); rank++) {
     for (const list of lists) {
       const source = list[rank]
@@ -218,14 +219,14 @@ export function startSourceLookup(anime: Pick<Item, "id">, episode: number, pref
       const items = found.get(provider.id)
       return items?.length ? [items] : []
     })
-    const preferredSource = preferred === localProvider.id ? found.get(localProvider.id)?.[0]
-      : preferred === remoteProvider.id ? configuredSource : undefined
+    const preferredSource = preferred === remoteProvider.id ? configuredSource ?? found.get(preferred)?.[0]
+      : found.get(preferred)?.[0]
     const anikoto = found.get(remoteProvider.id)?.find(source => source.id.startsWith("anikoto-"))
     const firstChoices = [preferredSource, anikoto].filter((source): source is Source => source !== undefined)
     const sources = mergeSources(lists, firstChoices)
     const anikotoPending = lookupAnikoto && pending.has(remoteProvider.id)
     const status: SourceAvailability = pending.size ? "pending" : sources.length ? "ready" : failed.size ? "unavailable" : "empty"
-    return { sources, status, anikotoPending, providerLookups: [...providerLookups.values()] }
+    return { sources, status, anikotoPending, pendingProviders: [...pending], providerLookups: [...providerLookups.values()] }
   }
   return { settled, snapshot }
 }

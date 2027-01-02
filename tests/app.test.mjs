@@ -865,6 +865,23 @@ test("local playback settings ignore legacy browser themes", async () => {
   }
 })
 
+test("local default playback source accepts known choices and rejects unknown ids", async () => {
+  const initial = await (await req("/api/store/settings")).json()
+  const save = provider => mutate("settings", "PUT", { ...initial, provider })
+  try {
+    for (const provider of ["", "local", "remote", "official", "consumet", "anivexa"]) {
+      const response = await save(provider)
+      assert.equal(response.status, 200, `provider ${JSON.stringify(provider)}: ${await response.clone().text()}`)
+      assert.equal((await response.json()).provider, provider)
+      assert.equal((await (await req("/api/store/settings")).json()).provider, provider)
+    }
+    assert.equal((await save("unknown")).status, 400)
+  } finally {
+    const restored = await save(initial.provider)
+    assert.equal(restored.status, 200, await restored.clone().text())
+  }
+})
+
 test("authorized YouTube sources require YouTube and retain a canonical watch URL", async () => {
   const source = { animeId: 1604, episode: 1, label: "Muse Philippines", type: "youtube", url: "https://youtu.be/3wZaEo85M_g" }
   const rejected = await mutate("providers", "PUT", { ...source, url: "https://video.example/watch?v=3wZaEo85M_g" })

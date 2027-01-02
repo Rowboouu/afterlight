@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation';
 import { ArrowLeft, Captions, ChevronLeft, ChevronRight, LoaderCircle, Maximize2, Mic, Minimize2, PictureInPicture2, X } from 'lucide-react';
 import type { AnimeDetail, Item, ProviderLookup, Source, Settings } from '@/lib/contracts';
 import { notifyWatchHistoryChanged } from '@/lib/watch-history';
+import { defaultSourceIndex, defaultSourceSettingsHref, sourcePreferenceLabel } from '@/lib/source-preference';
 import { loadDeferredAnivexa, loadEpisodeAvailability, loadWatch, preloadWatch } from '@/lib/watch-episodes';
 import { youtubeVideoId } from '@/lib/youtube';
 import YouTubeEpisode from './YouTubeEpisode';
@@ -22,12 +23,6 @@ import './playback.css';
 type SaveState = 'idle' | 'saved' | 'saving' | 'error';
 type ProgressUpdate = { position: number; duration: number } | { started: true };
 type AnivexaLookup = 'idle' | 'loading' | 'unavailable';
-
-function defaultSourceIndex(sources: Source[], failed: ReadonlySet<string>, anikotoPending: boolean) {
-  const first = sources.findIndex(item => !failed.has(item.id));
-  // Leave an early YouTube result selectable while waiting for the preferred default.
-  return anikotoPending && sources[first]?.type === 'youtube' ? -1 : first;
-}
 
 export default function Playback({ anime, episode, episodes, knownEpisodes }: {
   anime: AnimeDetail; episode: number; episodes: number[]; knownEpisodes: number[];
@@ -60,6 +55,8 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
   const [anivexaLookup, setAnivexaLookup] = useState<AnivexaLookup>('idle');
   const anivexaPending = anivexaLookup === 'loading';
   const [providerLookups, setProviderLookups] = useState<ProviderLookup[]>([]);
+  const pendingProvidersRef = useRef<string[]>([]);
+  const preferredAnivexaUrlsRef = useRef(new Set<string>());
   const visibleLookups: ProviderLookup[] = anivexaLookup === 'idle' ? providerLookups : [
     ...providerLookups, { id: 'anivexa', label: 'Anivexa', status: anivexaPending ? 'pending' : 'unavailable' },
   ];
@@ -105,6 +102,8 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
       anikotoPendingRef.current = false;
       setAnivexaLookup('idle');
       setProviderLookups([]);
+      pendingProvidersRef.current = [];
+      preferredAnivexaUrlsRef.current.clear();
       sourcesPendingRef.current = false;
       setSourcesPending(false);
       setLoading(true);
@@ -116,8 +115,9 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
         setSources(data.sources);
         sourcesRef.current = data.sources;
         setProviderLookups(data.providerLookups);
+        pendingProvidersRef.current = data.pendingProviders ?? [];
         anikotoPendingRef.current = data.anikotoPending;
-        selectSourceIndex(defaultSourceIndex(data.sources, failedSources.current, data.anikotoPending));
+        selectSourceIndex(defaultSourceIndex(data.sources, failedSources.current, data.settings.provider, data));
         sourcesPendingRef.current = data.status === 'pending';
         setSourcesPending(sourcesPendingRef.current);
         anivexaPendingRef.current = Boolean(data.anivexaPending);
@@ -138,6 +138,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
             if (signal.aborted) return;
             anikotoPendingRef.current = update.anikotoPending;
             setProviderLookups(update.providerLookups);
+            pendingProvidersRef.current = update.pendingProviders ?? [];
             const current = sourcesRef.current[selectedRef.current];
             const viableCurrent = current && !failedSources.current.has(current.id);
             const ranked = update.sources.map(item => viableCurrent && item.url === current.url ? current : item);
@@ -149,7 +150,12 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
             const merged = [...ranked, ...additions];
             sourcesRef.current = merged;
             setSources(merged);
-            const next = viableCurrent ? merged.indexOf(current) : defaultSourceIndex(merged, failedSources.current, update.anikotoPending);
+            const preferredIndex = defaultSourceIndex(merged, failedSources.current, data.settings.provider, {
+              ...update,
+              anivexaPending: anivexaPendingRef.current,
+              preferredUrls: preferredAnivexaUrlsRef.current,
+            });
+            const next = viableCurrent ? merged.indexOf(current) : preferredIndex;
             selectSourceIndex(next);
             if (next >= 0) setError('');
             else if (update.status !== 'pending' && !anivexaPendingRef.current) setError(update.status === 'empty' ? 'No playback source was found for this episode.' : 'Some playback providers are temporarily unavailable.');
@@ -158,10 +164,13 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
           void request.completion.then(receive).catch(() => {
             if (signal.aborted) return;
             anikotoPendingRef.current = false;
+            pendingProvidersRef.current = [];
             setProviderLookups(current => current.map(lookup => ({ ...lookup, status: 'unavailable' })));
             const current = sourcesRef.current[selectedRef.current];
             if (current && !failedSources.current.has(current.id)) return;
-            const fallback = defaultSourceIndex(sourcesRef.current, failedSources.current, false);
+            const fallback = defaultSourceIndex(sourcesRef.current, failedSources.current, data.settings.provider, {
+              anivexaPending: anivexaPendingRef.current, preferredUrls: preferredAnivexaUrlsRef.current,
+            });
             selectSourceIndex(fallback);
             if (fallback >= 0) setError('');
             else if (!anivexaPendingRef.current) {
@@ -201,36 +210,41 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
     if (!anivexaPending) return;
     const controller = new AbortController();
     let outcome: AnivexaLookup = 'unavailable';
-    const setUnavailableIfNoViableSource = () => {
-      if (!sourcesPendingRef.current && !sourcesRef.current.some(item => !failedSources.current.has(item.id))) {
-        setError('Playback is unavailable from the configured sources.');
+    const selectAfterLookup = () => {
+      const current = sourcesRef.current[selectedRef.current];
+      if (current && !failedSources.current.has(current.id)) return;
+      const next = defaultSourceIndex(sourcesRef.current, failedSources.current, settings?.provider ?? '', {
+        anikotoPending: anikotoPendingRef.current,
+        pendingProviders: pendingProvidersRef.current,
+        preferredUrls: preferredAnivexaUrlsRef.current,
+      });
+      if (next < 0) {
+        if (!sourcesPendingRef.current) setError('Playback is unavailable from the configured sources.');
+        return;
       }
+      selectSourceIndex(next);
+      setResume(playbackPositionRef.current);
+      setQualityLevels([]);
+      setQualityLevel(-1);
+      setAudioTracks([]);
+      setAudioTrack(-1);
+      setError('');
     };
     void loadDeferredAnivexa(anime.id, episode, controller.signal).then(data => {
       if (controller.signal.aborted) return;
       if (data.sources.length) outcome = 'idle';
+      if (settings?.provider === 'anivexa') preferredAnivexaUrlsRef.current = new Set(data.sources.map(item => item.url));
       const seen = new Set(sourcesRef.current.map(item => item.url));
       const additions = data.sources.filter(item => !seen.has(item.url));
       if (additions.length) {
-        const selectedSource = sourcesRef.current[selectedRef.current];
         const merged = [...sourcesRef.current, ...additions];
         sourcesRef.current = merged;
         setSources(merged);
-        const viableIndex = defaultSourceIndex(merged, failedSources.current, anikotoPendingRef.current);
-        if (viableIndex >= 0 && (!selectedSource || failedSources.current.has(selectedSource.id))) {
-          selectSourceIndex(viableIndex);
-          setResume(playbackPositionRef.current);
-          setQualityLevels([]);
-          setQualityLevel(-1);
-          setAudioTracks([]);
-          setAudioTrack(-1);
-          setError('');
-        }
       }
-      setUnavailableIfNoViableSource();
+      selectAfterLookup();
       if (data.episodes.length) setDeferredEpisodes(current => [...new Set([...current, ...data.episodes])].sort((a, b) => a - b));
     }).catch(() => {
-      if (!controller.signal.aborted) setUnavailableIfNoViableSource();
+      if (!controller.signal.aborted) selectAfterLookup();
     }).finally(() => {
       if (!controller.signal.aborted) {
         anivexaPendingRef.current = false;
@@ -238,7 +252,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
       }
     });
     return () => controller.abort();
-  }, [anime.id, episode, anivexaPending, selectSourceIndex]);
+  }, [anime.id, episode, anivexaPending, selectSourceIndex, settings?.provider]);
 
   const artwork = anime.banner || anime.cover;
   const videoId = source?.type === 'youtube' ? youtubeVideoId(source.url) : undefined;
@@ -293,7 +307,12 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
     const failed = source;
     if (!failed) return;
     failedSources.current.add(failed.id);
-    const alternate = defaultSourceIndex(sourcesRef.current, failedSources.current, anikotoPendingRef.current);
+    const alternate = defaultSourceIndex(sourcesRef.current, failedSources.current, settings?.provider ?? '', {
+      anikotoPending: anikotoPendingRef.current,
+      pendingProviders: pendingProvidersRef.current,
+      anivexaPending: anivexaPendingRef.current,
+      preferredUrls: preferredAnivexaUrlsRef.current,
+    });
     if (alternate >= 0) {
       setResume(playbackPositionRef.current);
       selectSourceIndex(alternate);
@@ -307,7 +326,7 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
     } else {
       if (!anivexaPendingRef.current && !sourcesPendingRef.current) setError('Playback is unavailable from the configured sources.');
     }
-  }, [source, selectSourceIndex]);
+  }, [source, selectSourceIndex, settings?.provider]);
 
   useEffect(() => {
     const host = playerHostRef.current;
@@ -517,9 +536,10 @@ export default function Playback({ anime, episode, episodes, knownEpisodes }: {
               </div>
             </div>
           </div>
-          {(sources.length > 0 || visibleLookups.length > 0) && <section className="watch-sources" aria-label="Playback sources">
+          {(settings || sources.length > 0 || visibleLookups.length > 0) && <section className="watch-sources" aria-label="Playback sources">
             <div className="watch-source-note">
               <p>{source && <>You&rsquo;re watching </>}<strong>Episode {episode}</strong>{source && '.'}</p>
+              {settings && <p>Your default source is <Link href={defaultSourceSettingsHref} scroll={false}>{sourcePreferenceLabel(settings.provider)}</Link>.</p>}
               {sources.length > 1 && <p>If the current source doesn&rsquo;t work, try another one.</p>}
             </div>
             <div className="watch-source-options">

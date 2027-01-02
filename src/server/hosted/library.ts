@@ -1,5 +1,6 @@
 import "server-only"
 import type { Item, LibraryEntry, LibraryFlags, LibraryStatus, Progress, Settings } from "@/lib/contracts"
+import { isSourcePreference } from "@/lib/source-preference"
 import { isTheme, type Theme } from "@/lib/theme"
 import * as local from "@/server/library/store"
 import { getHostedIdentity } from "./auth"
@@ -152,10 +153,11 @@ export function hostedLibrary({ client, userId }: Session) {
       const row = checked(await client.from("settings").select("value_json").eq("user_id", userId).maybeSingle())
       const saved = { ...row?.value_json }
       delete saved.theme
-      return { ...local.defaultSettings, provider: "remote", ...saved, directory: "" }
+      const provider = saved.provider ?? "remote"
+      return { ...local.defaultSettings, ...saved, provider: isSourcePreference(provider, true) ? provider : "", directory: "" }
     },
     async putSettings(input: Settings) {
-      const saved = local.validateSettings({ ...input, directory: "" })
+      const saved = local.validateSettings({ ...input, directory: "" }, true)
       await mergeSettings(previous => ({ ...saved, ...(isTheme(previous.theme) ? { theme: previous.theme } : {}) }))
       return saved
     },

@@ -1,6 +1,6 @@
 import type { Progress, ProviderLookup, Settings, Source, SourceAvailability } from "./contracts"
 
-type SourceUpdate = { sources: Source[]; status: SourceAvailability; anikotoPending: boolean; providerLookups: ProviderLookup[] }
+type SourceUpdate = { sources: Source[]; status: SourceAvailability; anikotoPending: boolean; pendingProviders: string[]; providerLookups: ProviderLookup[] }
 type WatchData = SourceUpdate & { settings: Settings; progress: Progress | null; anivexaPending: boolean; serverTime: number; receivedAt: number }
 type WatchRequest = {
   initial: Promise<WatchData>
@@ -22,6 +22,10 @@ export async function loadDeferredAnivexa(animeId: number, episode: number, sign
 const availability = new Map<number, { episodes: number[]; expiresAt: number; waitedForRefresh: boolean }>()
 const maxLists = 32
 let nextWatch: { animeId: number; episode: number; expiresAt: number; request: WatchRequest } | undefined
+
+export function invalidateWatchPreload() {
+  nextWatch = undefined
+}
 
 export async function loadEpisodeAvailability(animeId: number, signal: AbortSignal, { refresh = false, waitForRefresh = false } = {}): Promise<number[]> {
   signal.throwIfAborted()

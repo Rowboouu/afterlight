@@ -61,3 +61,19 @@
 .history-clear-button[data-confirming]{border-color:var(--accent);color:var(--foreground)}
 .history-clear-button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @media(prefers-reduced-motion:reduce){.history-clear-button[data-holding]::before{transition:none}}
+
+#default-source[data-source-highlight] {
+  animation: default-source-highlight 750ms ease-in-out 2;
+}
+
+@keyframes default-source-highlight {
+  0%, 100% { box-shadow: 0 0 0 3px transparent; }
+  40%, 60% { box-shadow: 0 0 0 3px var(--accent); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #default-source[data-source-highlight] {
+    animation: none;
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+}
