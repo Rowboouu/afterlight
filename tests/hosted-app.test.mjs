@@ -284,7 +284,7 @@ before(async () => {
       }
       calls.push({ table: pathname.split("/").at(-1), method: request.method,
         filter: url.searchParams.get("user_id"), animeFilter: url.searchParams.get("anime_id"),
-        episodeFilter: url.searchParams.get("episode"), body })
+        episodeFilter: url.searchParams.get("episode"), body, query: url.searchParams })
       return response.end("[]")
     }
     response.statusCode = 404
@@ -1057,6 +1057,20 @@ test("hosted library queries use the verified account and block foreign-origin w
   })
   assert.equal(foreign.status, 403)
   assert.equal((await fetch(base + "/api/media/test", { headers: { Cookie: cookie } })).status, 403)
+})
+
+test("hosted Home watchlist scopes the bounded unfinished query to the signed-in account", async () => {
+  const checkpoint = calls.length
+  const response = await fetch(base + "/api/store/library/home-watchlist", { headers: { Cookie: makeCookie(otherToken) } })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { items: [] })
+  const reads = calls.slice(checkpoint).filter(call => call.table === "library_entries")
+  assert.equal(reads.length, 1)
+  const [{ query }] = reads
+  assert.equal(query.get("user_id"), `eq.${otherUserId}`)
+  assert.equal(query.get("or"), "(status.neq.completed,and(status.is.null,favorite.eq.true))")
+  assert.equal(query.get("order"), "updated_at.desc,anime_id.asc")
+  assert.equal(query.get("limit"), "12")
 })
 
 test("episode grids render known aired numbers without waiting for playback providers", async () => {

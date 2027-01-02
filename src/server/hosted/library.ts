@@ -48,6 +48,13 @@ export function hostedLibrary({ client, userId }: Session) {
     const rows = checked(await client.rpc("get_recent_history", { p_limit: boundedLimit })) as RecentRow[] | null
     return (rows ?? []).map(toProgress)
   }
+  async function getHomeWatchlist(): Promise<Item[]> {
+    const rows = checked(await client.from("library_entries").select("anime_json")
+      .eq("user_id", userId)
+      .or("status.neq.completed,and(status.is.null,favorite.eq.true)")
+      .order("updated_at", { ascending: false }).order("anime_id").limit(12)) as { anime_json: Item }[] | null
+    return (rows ?? []).map(row => row.anime_json)
+  }
   async function getLibraryPage(request: PageRequest): Promise<local.LibraryPage> {
     const pageSize = Math.max(1, Math.min(100, Math.floor(request.pageSize ?? 24)))
     const page = Math.max(1, Math.floor(request.page))
@@ -91,6 +98,7 @@ export function hostedLibrary({ client, userId }: Session) {
     },
     getHistory,
     getRecentHistory,
+    getHomeWatchlist,
     getLibraryPage,
     async getLibraryFlags(): Promise<LibraryFlags[]> {
       const rows = await fetchPages<{ anime_id: number; status: LibraryStatus | null; favorite: boolean }>((from, to) =>
@@ -186,10 +194,8 @@ export async function getRecentHistoryForRequest(limit = 12) {
   return identity ? hostedLibrary(identity).getRecentHistory(limit) : []
 }
 
-export async function getLibraryPageForRequest(request: PageRequest): Promise<local.LibraryPage> {
-  if (!hostedMode()) return local.getLibraryPage(request)
+export async function getHomeWatchlistForRequest(): Promise<Item[]> {
+  if (!hostedMode()) return local.getHomeWatchlist()
   const identity = await getHostedIdentity()
-  return identity ? hostedLibrary(identity).getLibraryPage(request) : {
-    items: [], total: 0, page: request.page, pageSize: request.pageSize ?? 24,
-  }
+  return identity ? hostedLibrary(identity).getHomeWatchlist() : []
 }

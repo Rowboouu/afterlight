@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { addConfiguredSource, configuredSources, defaultSettings, deleteHistory, getHistory, getLibrary, getLibraryFlags, getLibraryPage, getProgress, getRecentHistory, getSettings, putLibrary, putProgress, putSettings, recordEpisodeStart, removeConfiguredSource, validateProgressRevision } from "@/server/library/store"
+import { addConfiguredSource, configuredSources, defaultSettings, deleteHistory, getHistory, getHomeWatchlist, getLibrary, getLibraryFlags, getLibraryPage, getProgress, getRecentHistory, getSettings, putLibrary, putProgress, putSettings, recordEpisodeStart, removeConfiguredSource, validateProgressRevision } from "@/server/library/store"
 import { discoverEpisodeAvailability, discoverEpisodes, isProviderEnabled, providerHealth, readSourceProviderSettings, resolveSources } from "@/server/providers"
 import { streamWatchSources } from "@/server/providers/watch-response"
 import { anivexaProvider, resolveAnivexa } from "@/server/providers/anivexa"
@@ -26,7 +26,7 @@ type Context = { params: Promise<{ action: string[] }> }
 
 async function requestStore(request: Request, write = false) {
   if (!hostedMode()) return (write ? localWrite(request) : localRead(request))
-    ? { hosted: false as const, store: { getLibrary, getLibraryFlags, getLibraryPage, getHistory, getRecentHistory, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory, recordEpisodeStart } }
+    ? { hosted: false as const, store: { getLibrary, getLibraryFlags, getLibraryPage, getHomeWatchlist, getHistory, getRecentHistory, getSettings, getProgress, putLibrary, putProgress, putSettings, deleteHistory, recordEpisodeStart } }
     : { response: forbidden() }
   if (write && !sameOriginWrite(request)) return { response: error(403, "ORIGIN_REQUIRED", "Same-origin request required.") }
   const session = await getHostedIdentity()
@@ -76,6 +76,7 @@ export async function GET(request: NextRequest, { params }: Context) {
       return json(await store.getLibraryPage({ tab, status, page, pageSize }))
     }
     if (key === "library/flags") return json({ entries: await store.getLibraryFlags() })
+    if (key === "library/home-watchlist") return json({ items: await store.getHomeWatchlist() })
     if (key === "history") {
       const limit = positive(query.get("limit"))
       if (query.has("limit") && (!limit || limit > 100)) return invalid("A history limit from 1 to 100 is required.")

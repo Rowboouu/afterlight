@@ -17,13 +17,16 @@ export function HomePersonalStrip({ kind, initialItems, initialError = false }: 
       pending?.abort()
       pending = new AbortController()
       const { signal } = pending
-      const query = kind === "history" ? "group=anime&limit=12" : "tab=watchlist&page=1&pageSize=12"
-      void fetch(`/api/store/${kind === "history" ? "history" : "library"}?${query}`, { signal })
+      const url = kind === "history"
+        ? "/api/store/history?group=anime&limit=12"
+        : "/api/store/library/home-watchlist"
+      void fetch(url, { signal })
         .then(async response => {
           if (!response.ok) throw new Error()
-          const data = await response.json() as { history?: Progress[]; items?: { anime: Item }[] }
+          const data = await response.json() as { history?: Progress[]; items?: Item[] }
           if (!signal.aborted) {
-            setItems(kind === "history" ? data.history ?? [] : (data.items ?? []).map(entry => entry.anime))
+            if (kind === "history") setItems(data.history ?? [])
+            else setItems(data.items ?? [])
             setError(false)
           }
         })

@@ -2,9 +2,9 @@
 
 import Image from "next/image"
 import Link from "next/link"
-import { Clapperboard, Star } from "lucide-react"
+import { Check, Clapperboard, Star } from "lucide-react"
 import type { AnimeDetail, Item } from "@/lib/contracts"
-import { LibraryQuickActions } from "@/components/catalog/library-quick-actions"
+import { LibraryQuickActions, usePersonalLibraryStatus } from "@/components/catalog/library-quick-actions"
 
 const titleOf = (anime: Item) => anime.english || anime.title || anime.romaji || anime.native || "Untitled anime"
 const yearOf = (anime: Item) => anime.year || (anime.startDate ? Number(anime.startDate.slice(0, 4)) : undefined)
@@ -12,13 +12,15 @@ const scoreOf = (score: number) => (score / 10).toFixed(1)
 
 function CompactAnimeCard({ anime }: { anime: Item }) {
   const title = titleOf(anime)
+  const completed = usePersonalLibraryStatus(anime.id) === "completed"
   const metadata = [anime.format?.replaceAll("_", " "), yearOf(anime)].filter(Boolean).join(" · ")
 
   return (
     <div className="flex min-w-0 items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--background)]/45 p-2 transition-colors hover:border-[var(--accent)]">
-    <Link href={`/anime/${anime.id}`} prefetch={false} aria-label={`View ${title}`} className="group flex min-w-0 flex-1 items-center gap-3 focus-visible:outline-offset-2">
+    <Link href={`/anime/${anime.id}`} prefetch={false} aria-label={`View ${title}${completed ? " · Completed" : ""}`} className="group flex min-w-0 flex-1 items-center gap-3 focus-visible:outline-offset-2">
       <span className="relative grid size-14 shrink-0 place-items-center overflow-hidden rounded-md bg-linear-to-br from-neutral-800 to-neutral-950 text-[var(--muted)]">
         {anime.cover ? <Image src={anime.cover} alt="" fill sizes="56px" className="object-cover transition-transform group-hover:scale-105" /> : <Clapperboard size={19} aria-hidden="true" />}
+        {completed && <span className="absolute right-1.5 bottom-1.5 -rotate-[30deg] rounded-xs border-2 border-current bg-neutral-950/35 p-0.5 text-red-400 shadow-sm shadow-black/70" title="Completed"><Check size={12} aria-hidden="true" /></span>}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block line-clamp-2 text-sm font-semibold leading-snug text-[var(--foreground)]">{title}</span>

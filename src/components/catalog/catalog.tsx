@@ -7,7 +7,7 @@ import type { ReactNode } from "react"
 import type { Item, Progress } from "@/lib/contracts"
 import { AvailabilityLabel, useEpisodeAvailability } from "./episode-availability"
 import { AnimePreviewLink } from "./anime-preview-link"
-import { LibraryQuickActions } from "./library-quick-actions"
+import { LibraryQuickActions, usePersonalLibraryStatus } from "./library-quick-actions"
 import "./catalog.css"
 
 export function titleOf(item: Item) {
@@ -29,16 +29,19 @@ export function AiredEpisodePoster({ item, episode, airingAt }: { item: Item; ep
 
 export function Poster({ item, progress, episode, subtitle }: { item: Item; progress?: Progress; episode?: number; subtitle?: ReactNode }) {
   const showAvailability = useEpisodeAvailability()
+  const completed = usePersonalLibraryStatus(item.id) === "completed"
   const title = titleOf(item) || "Untitled anime"
   const watchEpisode = progress?.episode ?? episode
   const heading = watchEpisode === undefined ? `View ${title}` : `Watch ${title}, episode ${watchEpisode}`
   const link = watchEpisode === undefined ? `/anime/${item.id}` : `/watch/${item.id}/${watchEpisode}`
   return (
     <article className="catalog-card relative max-h-[390px] w-full max-w-[180px]">
-      <AnimePreviewLink className="catalog-card__link" href={link} aria-label={heading} prefetch={false} preview={{ title, description: item.description, year: yearOf(item), format: item.format, genres: item.genres, banner: item.banner, cover: item.cover }}>
+      <AnimePreviewLink className="catalog-card__link" href={link} aria-label={completed ? `${heading} · Completed` : heading} prefetch={false} preview={{ title, description: item.description, year: yearOf(item), format: item.format, genres: item.genres, banner: item.banner, cover: item.cover }}>
         <div className="catalog-card__poster w-full max-h-[270px]" data-preview-artwork>
           {item.cover ? <Image src={item.cover} alt="" fill sizes="(max-width: 700px) 45vw, 180px" /> : <Clapperboard className="catalog-image-fallback" aria-hidden="true" size={26} />}
+          {completed && <span className="catalog-card__completed-overlay" aria-hidden="true" />}
           {!progress && item.score != null && <span className="catalog-card__score"><Star size={12} fill="currentColor" /> {scoreOf(item)}</span>}
+          {completed && <span className="catalog-card__completed">Completed</span>}
           {progress && progress.duration > 0 && <span className="catalog-card__progress"><span style={{ width: `${Math.min(100, 100 * progress.position / progress.duration)}%` }} /></span>}
           <AvailabilityLabel id={item.id} malId={item.malId} expected={item.episodes} onArtwork />
         </div>

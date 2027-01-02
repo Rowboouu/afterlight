@@ -40,6 +40,12 @@ function useLibraryEntries() {
   return { entries: version && ready ? entries : undefined, loading: !ready && !loadError, error: loadError }
 }
 
+export function usePersonalLibraryStatus(animeId: number) {
+  const { entries } = useLibraryEntries()
+  const pendingStatus = pendingStatuses.get(animeId)
+  return pendingStatus === undefined ? entries?.find(entry => entry.animeId === animeId)?.status : pendingStatus
+}
+
 async function updateLibrary(anime: Item, values: { status?: LibraryStatus | null; favorite?: boolean }) {
   // Serialize writes so rapid changes on duplicate cards cannot overwrite one another.
   const operation = pendingWrites.then(async () => {

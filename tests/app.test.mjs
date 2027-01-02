@@ -708,6 +708,38 @@ test("same-origin library writes, progress, and selective history removal", asyn
   assert.equal((await (await req("/api/store/library")).json()).history.length, 0)
 })
 
+test("Home watchlist skips completed titles before limiting the results", async () => {
+  const db = new DatabaseSync(testEnv.ANIME_DB_PATH)
+  const anime = id => ({ id, title: `Home watchlist fixture ${id}`, genres: [] })
+  const firstId = 900_001
+  const lastId = firstId + 13
+  const insert = db.prepare("INSERT INTO library_entries (anime_id, anime_json, status, favorite, updated_at) VALUES (?, ?, ?, ?, ?)")
+  const now = Date.now()
+  try {
+    insert.run(firstId, JSON.stringify(anime(firstId)), "watching", 0, now)
+    insert.run(firstId + 1, JSON.stringify(anime(firstId + 1)), null, 1, now + 1)
+    for (let id = firstId + 2; id <= lastId; id++) {
+      insert.run(id, JSON.stringify(anime(id)), "completed", 1, now + id - firstId)
+    }
+    const home = await req("/api/store/library/home-watchlist")
+    assert.equal(home.status, 200)
+    const { items } = await home.json()
+    assert.deepEqual(items.slice(0, 2).map(item => item.id), [firstId + 1, firstId])
+    assert.ok(!items.some(item => item.id >= firstId + 2 && item.id <= lastId))
+
+    const library = await req("/api/store/library?tab=watchlist&status=completed")
+    assert.equal(library.status, 200)
+    assert.ok((await library.json()).items.some(entry => entry.anime.id === lastId))
+
+    assert.equal((await mutate("library", "PUT", { anime: anime(firstId), status: "completed" })).status, 200)
+    const refreshed = await req("/api/store/library/home-watchlist")
+    assert.ok(!(await refreshed.json()).items.some(item => item.id === firstId))
+  } finally {
+    db.prepare("DELETE FROM library_entries WHERE anime_id BETWEEN ? AND ?").run(firstId, lastId)
+    db.close()
+  }
+})
+
 test("started progress creates an untimed history entry and replay preserves measured playback", async () => {
   const anime = await (await req("/api/catalog/1")).json()
   const started = await mutate("progress", "PUT", { anime, episode: 1, started: true })
