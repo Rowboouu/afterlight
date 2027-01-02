@@ -708,7 +708,7 @@ test("same-origin library writes, progress, and selective history removal", asyn
   assert.equal((await (await req("/api/store/library")).json()).history.length, 0)
 })
 
-test("Home watchlist skips completed titles before limiting the results", async () => {
+test("Home watchlist hides completed titles by default and can combine statuses", async () => {
   const db = new DatabaseSync(testEnv.ANIME_DB_PATH)
   const anime = id => ({ id, title: `Home watchlist fixture ${id}`, genres: [] })
   const firstId = 900_001
@@ -724,12 +724,34 @@ test("Home watchlist skips completed titles before limiting the results", async 
     const home = await req("/api/store/library/home-watchlist")
     assert.equal(home.status, 200)
     const { items } = await home.json()
-    assert.deepEqual(items.slice(0, 2).map(item => item.id), [firstId + 1, firstId])
+    assert.deepEqual(items.map(item => item.id), [firstId])
     assert.ok(!items.some(item => item.id >= firstId + 2 && item.id <= lastId))
 
-    const library = await req("/api/store/library?tab=watchlist&status=completed")
-    assert.equal(library.status, 200)
-    assert.ok((await library.json()).items.some(entry => entry.anime.id === lastId))
+    const page = await req("/")
+    assert.equal(page.status, 200)
+    const html = await page.text()
+    assert.match(html, /<button[^>]+aria-label="Filter watchlist by status"/)
+    assert.ok(html.includes(`href="/anime/${firstId}"`))
+    assert.ok(!html.includes(`href="/anime/${firstId + 1}"`))
+    assert.ok(!html.includes(`href="/anime/${lastId}"`))
+
+    const favorites = await req("/api/store/library?tab=favorites")
+    assert.equal(favorites.status, 200)
+    assert.ok((await favorites.json()).items.some(entry => entry.anime.id === firstId + 1))
+
+    const filtered = await req("/api/store/library/home-watchlist?status=completed")
+    assert.equal(filtered.status, 200)
+    const completed = (await filtered.json()).items
+    assert.deepEqual(completed.map(item => item.id), Array.from({ length: 12 }, (_, index) => lastId - index))
+
+    db.prepare("UPDATE library_entries SET updated_at = ? WHERE anime_id = ?").run(now + 100, firstId)
+    const combined = await req("/api/store/library/home-watchlist?status=watching&status=completed")
+    assert.equal(combined.status, 200)
+    assert.deepEqual((await combined.json()).items.map(item => item.id), [firstId, ...completed.slice(0, 11).map(item => item.id)])
+
+    const noStatus = await req("/api/store/library/home-watchlist?status=no-status")
+    assert.equal(noStatus.status, 400)
+    assert.equal((await req("/api/store/library/home-watchlist?status=watching&status=unknown")).status, 400)
 
     assert.equal((await mutate("library", "PUT", { anime: anime(firstId), status: "completed" })).status, 200)
     const refreshed = await req("/api/store/library/home-watchlist")

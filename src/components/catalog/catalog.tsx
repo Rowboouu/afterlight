@@ -55,18 +55,25 @@ export function Poster({ item, progress, episode, subtitle }: { item: Item; prog
   )
 }
 
-export function Strip({ title, items, history, href }: { title: string; items?: Item[]; history?: Progress[]; href?: string }) {
-  if (!items?.length && !history?.length) return null
+export function Strip({ title, items, history, href, controls, emptyContent }: { title: string; items?: Item[]; history?: Progress[]; href?: string; controls?: ReactNode; emptyContent?: ReactNode }) {
+  const isEmpty = !items?.length && !history?.length
+  if (isEmpty && emptyContent === undefined) return null
+  const viewAll = href && <Link className="catalog-button catalog-button--small" href={href}>View all</Link>
   return (
     <section className="catalog-section">
       <div className="catalog-section__head">
         <h2>{title}</h2>
-        {href && <Link className="catalog-button catalog-button--small" href={href}>View all</Link>}
+        {controls ? <div className="flex flex-wrap items-center justify-end gap-2">
+          {controls}
+          {viewAll}
+        </div> : viewAll}
       </div>
-      <div className="catalog-strip" data-afterlight-scroll-region={title}>
-        {items?.map(item => <Poster item={item} key={item.id} />)}
-        {history?.map(entry => <Poster item={entry.anime} progress={entry} key={`${entry.anime.id}-${entry.episode}`} />)}
-      </div>
+      {isEmpty ? emptyContent : (
+        <div className="catalog-strip" data-afterlight-scroll-region={title}>
+          {items?.map(item => <Poster item={item} key={item.id} />)}
+          {history?.map(entry => <Poster item={entry.anime} progress={entry} key={`${entry.anime.id}-${entry.episode}`} />)}
+        </div>
+      )}
     </section>
   )
 }

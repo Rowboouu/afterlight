@@ -7,3 +7,7 @@ export const libraryStatusOptions: { value: LibraryStatus; label: string }[] = [
   { value: "on-hold", label: "On hold" },
   { value: "dropped", label: "Dropped" },
 ]
+
+export const defaultHomeWatchlistStatuses = libraryStatusOptions
+  .filter(option => option.value !== "completed")
+  .map(option => option.value)

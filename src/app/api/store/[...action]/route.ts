@@ -76,7 +76,13 @@ export async function GET(request: NextRequest, { params }: Context) {
       return json(await store.getLibraryPage({ tab, status, page, pageSize }))
     }
     if (key === "library/flags") return json({ entries: await store.getLibraryFlags() })
-    if (key === "library/home-watchlist") return json({ items: await store.getHomeWatchlist() })
+    if (key === "library/home-watchlist") {
+      const requested = new Set(query.getAll("status"))
+      if (requested.size === 0) return json({ items: await store.getHomeWatchlist() })
+      const statuses = libraryStatusOptions.map(option => option.value).filter(status => requested.has(status))
+      if (statuses.length !== requested.size) return invalid("A supported watchlist status is required.")
+      return json({ items: await store.getHomeWatchlist(statuses) })
+    }
     if (key === "history") {
       const limit = positive(query.get("limit"))
       if (query.has("limit") && (!limit || limit > 100)) return invalid("A history limit from 1 to 100 is required.")

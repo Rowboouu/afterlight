@@ -99,12 +99,14 @@ export function getRecentHistory(limit = 12): Progress[] {
   return rows.map(row => ({ anime: JSON.parse(row.animeJson), episode: row.episode, position: row.position, duration: row.duration, updatedAt: row.updatedAt }))
 }
 
-/** Read the home watchlist without completed entries, keeping favorites with no status. */
-export function getHomeWatchlist(): Item[] {
+export function getHomeWatchlist(statuses?: readonly LibraryStatus[]): Item[] {
+  if (statuses?.length === 0) return []
+  const predicate = statuses === undefined
+    ? "status <> 'completed'"
+    : `status IN (${statuses.map(() => "?").join(",")})`
   const rows = sqlite.prepare(`SELECT anime_json AS animeJson FROM library_entries
-    WHERE (status IS NOT NULL OR favorite = 1)
-      AND (status IS NULL OR status <> 'completed')
-    ORDER BY updated_at DESC, anime_id LIMIT 12`).all() as { animeJson: string }[]
+    WHERE ${predicate}
+    ORDER BY updated_at DESC, anime_id LIMIT 12`).all(...(statuses ?? [])) as { animeJson: string }[]
   return rows.map(row => JSON.parse(row.animeJson) as Item)
 }
 
